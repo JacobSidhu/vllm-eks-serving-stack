@@ -1,0 +1,30 @@
+# Local Python environments and caches
+__pycache__/
+.venv/
+
+# Terraform downloads, state, saved plans and crash output
+**/.terraform/*
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.plan
+crash.log
+crash.*.log
+.terraform.tfstate.lock.info
+
+# Local backend settings and variable values; keep the safe examples
+*.tfvars
+*.tfvars.json
+backend.hcl
+!*.tfvars.example
+!backend.hcl.example
+
+# Credentials and local scan tooling/output
+.aws/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.tools/
+.reports/
