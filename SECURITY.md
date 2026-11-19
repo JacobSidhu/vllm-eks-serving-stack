@@ -1,0 +1,139 @@
+# Security notes
+
+This is a development bootstrap for a single AWS account. I have narrowed its
+permissions where the current design allows it, and kept the remaining risks
+visible here. A green CI run is not a promise that the role cannot escalate its
+privileges or that an EKS deployment has been tested.
+
+## How access is scoped today
+
+| Area | Restriction in the code | Limit to keep in mind |
+| --- | --- | --- |
+| Role trust | One named IAM user in the current account can assume the runner role | No MFA condition is enforced here; access to that user still matters |
+| Sessions | Runner role maximum session duration is one hour | This does not revoke sessions already issued |
+| Terraform state | Object access names the cluster state and lock files; listing requires the project infra prefix | The state bucket's encryption, public-access settings and versioning are managed outside this module |
+| State deletion | DeleteObject is allowed on the lock file only | State read/write access is still sensitive |
+| EC2 creation | Explicit creation actions require a matching Project request tag and the configured region | Parent resource authorization varies by action and needs a real deployment check |
+| EC2 changes | Network mutations require a matching Project resource tag; security groups and launch templates also use account/region ARN scopes | Tags identify a project, not the creator of a resource |
+| EC2 tagging | Tag-on-create is limited by ec2:CreateAction; both tagging statements use account/region ARN patterns | Existing matching resources can be retagged, including changing or removing the Project tag |
+| EKS | Cluster, node group, add-on and access entry ARNs use the project cluster name | Access-policy association can grant Kubernetes access within that cluster |
+| IAM delegation | PassRole is limited to project-prefixed roles and the EKS/EC2 services | Role and policy creation still introduce the escalation risk below |
+| Managed policy attachments | The AWS-managed policy allowlist is explicit; custom policies must have the project prefix | A name prefix does not limit a custom policy's contents |
+| KMS | Key management checks the project tag; aliases use project-scoped ARNs; grant creation requires AWS service request context | Key policies and the tagging exception below affect the effective protection |
+| Logs and ECR | Resource ARNs use the configured account, region and project paths | The module grants management permissions; it does not create hardened log groups or repositories |
+
+The policies use explicit write actions instead of service-wide write wildcards.
+Discovery still includes `ec2:Describe*` and `autoscaling:Describe*` with wildcard
+resources and a requested-region condition. Some creation actions also use `*`
+with request-tag and region conditions. These exceptions are deliberate choices
+that need review as the cluster stack grows.
+
+The role does not receive AWS AdministratorAccess directly. That is useful, but
+it is not sufficient evidence of least privilege: the custom-policy path below
+can still allow equivalent access.
+
+## Risks that still need work
+
+### High: custom IAM policy contents are not bounded
+
+The runner can create project-prefixed policies, attach them to matching roles,
+and create matching roles with trust policies. The prefix also includes the
+runner's own role and policy names. A new custom policy can contain permissions
+far beyond the intended cluster work. The attachment allowlist does not inspect
+those contents.
+
+Before using this in a shared account or production, design and enforce a
+permissions boundary for all roles this runner can manage, protect the runner's
+own role and policies from mutation, and test the resulting paths for escalation.
+That boundary is not implemented in this repository. Do not present this role as
+a fully enforced least-privilege deployment identity.
+
+### High, depending on existing key policies: KMS tag-based management
+
+`KeyCreateTagged` grants `kms:TagResource` on wildcard resources with a matching
+request tag. That is not restricted to creation-time tagging. Where an existing
+key policy delegates to IAM, the role may be able to tag another key with this
+project value and then satisfy the resource-tag condition for key management.
+`kms:PutKeyPolicy` makes that path particularly sensitive.
+
+Review the key policies and separate key creation from ongoing management before
+using this in an account containing unrelated customer-managed keys. Do not rely
+on the Project tag alone as a boundary. See [AWS's KMS tagging guidance](https://docs.aws.amazon.com/kms/latest/developerguide/tag-authorization.html).
+
+### Medium: scoped PassRole remains a powerful permission
+
+Trivy reports `AWS-0342` for `iam:PassRole`. The code restricts it to project roles
+and `eks.amazonaws.com` / `ec2.amazonaws.com` through `iam:PassedToService`.
+The permission is needed for cluster and node roles, so it remains visible rather
+than being suppressed. It does not resolve the IAM creation risk above.
+
+### Deployment compatibility is not proven yet
+
+The repository does not contain a working EKS module. `ec2:RunInstances` is absent;
+AWS documents a caller requirement when managed node groups tag instances through
+launch templates. Multi-resource EC2 authorization, module-specific IAM actions,
+key policies and tag propagation still need verification against the eventual
+cluster configuration. Fix an AccessDenied with the smallest required change,
+not a blanket administrator policy.
+
+## Repository and CI controls
+
+- Real tfvars, backend settings, Terraform state, plans, credentials and local
+  scanner files are excluded from Git. Sanitized examples remain available.
+- Provider version 5.100.0 and package checksums are recorded in the Terraform
+  lock file. The provider's major version is constrained; upgrades need review.
+- GitHub Actions use full commit SHAs and `contents: read`. Checkout does not
+  persist credentials. No job receives AWS credentials or runs apply/destroy.
+- Scanner releases are pinned and their archives are checked against SHA-256
+  digests from the official release metadata before execution.
+- Dependabot checks Actions and Terraform updates weekly. Scanner versions and
+  checksum pins are reviewed manually when updated.
+- CI checks Terraform formatting and validation, scans full Git history with
+  Gitleaks, and rejects high/critical Trivy findings. Medium findings remain
+  part of the review even though they do not fail the CI gate.
+
+The backend example enables encryption and native S3 lockfiles. It is an example,
+not proof that the existing state bucket has the required controls. GitHub branch
+protection and required checks must also be configured in repository settings;
+they are not enabled by committing this workflow.
+
+## Local review: 2026-11-19
+
+| Check | Result |
+| --- | --- |
+| Terraform formatting | Passed after formatting the bootstrap files |
+| Terraform initialization | Backend disabled, provider lock file read-only, separate local data directory |
+| Terraform validation | Bootstrap and cluster scaffold passed; no AWS plan or apply was performed |
+| Gitleaks 8.30.1 | Working tree scan found no secrets after excluding generated tool files |
+| Trivy 0.76.2 | Bootstrap: 50 successful checks, one medium AWS-0342 finding; no high/critical findings |
+| Cluster scaffold | Configuration scan found no findings; it contains only provider/backend setup |
+| actionlint 1.7.12 | Workflow syntax check passed |
+| Manual IAM review | Open IAM and KMS risks documented above; these are not disproved by automated results |
+
+The first Gitleaks run flagged sample strings in the downloaded scanner's own
+README. `.gitleaks.toml` excludes only generated tool directories, provider
+packages and local reports. It does not allowlist project source or credentials.
+Raw reports stay local in `.reports/`; do not publish them without checking for
+sensitive content. There was no Git history before this review; history scanning
+is checked again after the individual file commits.
+
+Trivy was run with sanitized example tfvars, not account credentials. Static
+checks cannot resolve all live account values. No provider-binary vulnerability
+audit, live AWS posture assessment, permissions simulation, backend bucket audit
+or end-to-end apply/destroy test was performed.
+
+## Reporting a problem
+
+Do not paste credentials, tokens or state files into a public issue. Report a
+suspected exposure privately to the repository owner through an established
+private channel. Revoke or rotate exposed credentials first; deleting the file
+or hiding it with .gitignore does not invalidate credentials already shared.
+
+## References used during review
+
+- [AWS EC2 actions, resources and condition keys](https://docs.aws.amazon.com/service-authorization/latest/reference/list_ec2.html)
+- [AWS tagging during EC2 resource creation](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/supported-iam-actions-tagging.html)
+- [AWS managed node group launch templates](https://docs.aws.amazon.com/eks/latest/userguide/launch-templates.html)
+- [AWS KMS grant authorization](https://docs.aws.amazon.com/kms/latest/developerguide/grant-authorization.html)
+- [Terraform S3 backend permissions and locking](https://developer.hashicorp.com/terraform/language/backend/s3)
+- [Terraform policy attachment ownership](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_policy_attachment.html)
