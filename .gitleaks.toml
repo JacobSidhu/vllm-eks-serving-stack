@@ -1,0 +1,14 @@
+title = "Repository secret scanning"
+
+[extend]
+useDefault = true
+
+# Downloaded tools and generated reports are not project source. Tool READMEs
+# include sample credentials that otherwise produce unrelated findings.
+[[allowlists]]
+description = "Generated local tooling, provider downloads and redacted reports"
+paths = [
+  '''(^|/)\.tools/''',
+  '''(^|/)\.reports/''',
+  '''(^|/)\.terraform/''',
+]
