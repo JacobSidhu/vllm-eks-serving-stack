@@ -1,0 +1,10 @@
+# Keep local values, backend metadata and generated output out of remote uploads.
+*.tfvars
+*.tfvars.json
+backend.hcl
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.plan
+crash.log
