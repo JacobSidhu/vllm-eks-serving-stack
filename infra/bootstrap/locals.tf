@@ -24,4 +24,11 @@ locals {
 
   }
 
+  // github environment that's allowed to assume the runner role.
+  // used by both the trust policy and github.tf so they can't drift apart
+  github = {
+    environment = "cluster"
+    branch      = "main"
+  }
+
 }
