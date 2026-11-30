@@ -84,7 +84,7 @@ be gone. A different error, such as missing credentials, is a separate issue.
 
 **Date:** 2026-11-19
 
-**Status:** Workaround documented; successful plan still needs confirmation.
+**Status:** Fixed in `infra/bootstrap/bootstrap.sh`; `plan` confirmed on 2026-11-30.
 
 ### What happened
 
@@ -104,37 +104,44 @@ The locked AWS provider version was 5.100.0. It could not directly use the
 console login credentials created by `aws login`. After finding no usable
 credentials, it tried EC2 instance metadata as a fallback.
 
-### Fix to try
+The S3 backend did work with the same profile, because `terraform init` got past
+the backend before `plan` failed. Terraform's built-in backend uses a newer AWS
+SDK than provider 5.100.0.
 
-Keep `bootstrap-runner` as the login profile. Create a separate profile that
-uses the AWS CLI to supply credentials to Terraform:
+### First workaround (replaced)
 
-```powershell
-aws configure set credential_process "aws configure export-credentials --profile bootstrap-runner --format process" --profile bootstrap-terraform
-aws configure set region eu-west-2 --profile bootstrap-terraform
+I first used a second profile, `bootstrap-terraform`, with a `credential_process`
+that called `aws configure export-credentials --profile bootstrap-runner`.
+I removed that profile so there's a single `bootstrap-runner` profile again.
 
-$env:AWS_PROFILE = "bootstrap-terraform"
-terraform plan
+### What I changed
+
+`infra/bootstrap/bootstrap.sh` now does the export itself, after the login check:
+
+```bash
+creds="$(aws configure export-credentials --format env)"
+eval "$creds"
+unset AWS_PROFILE
 ```
 
-Run these commands in the same PowerShell session used for Terraform. The two
-profile names must stay different so the credential process does not call itself.
+This puts the session's temporary keys into the script's environment only.
+Nothing is printed, and the keys are gone when the script exits. Terraform then
+uses the keys rather than the profile.
 
-When the login session expires, sign in again using the original profile:
-
-```powershell
-aws login --profile bootstrap-runner
-```
+The keys are short-lived. If a long `apply` fails with an expired token, run
+`aws login --profile bootstrap-runner` again and rerun the script.
 
 ### How to check
 
-```powershell
-aws sts get-caller-identity --profile bootstrap-terraform
-terraform plan
+In Git Bash, from the repo root:
+
+```bash
+aws login --profile bootstrap-runner
+./infra/bootstrap/bootstrap.sh plan
 ```
 
-Confirm that the identity is the intended bootstrap user and that Terraform
-moves past credential loading. Update this entry once that succeeds.
+On 2026-11-30 this got past credential loading and produced a plan for the
+bootstrap stack.
 
 Reference: [AWS CLI login and sharing credentials with older tools](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sign-in.html).
 
@@ -200,3 +207,46 @@ Record the verification command and what actually happened.
 **What to remember next time:**
 
 Add a short note or a link to the relevant documentation.
+
+## Backend configuration changed after editing backend.hcl
+
+**Date:** 2026-11-30
+
+**Status:** Fixed with a one-time `-reconfigure`; later `init` runs succeeded.
+
+### What happened
+
+`./infra/bootstrap/bootstrap.sh plan` stopped at `terraform init` with:
+
+```text
+Error: Backend configuration changed
+```
+
+### Why it happened
+
+I had changed the bucket and key in `infra/bootstrap/backend.hcl`. Terraform
+saves the last backend settings in `.terraform/` and stops when they differ,
+so it can ask whether to move existing state.
+
+### What I changed
+
+I checked the old location first. Its state had 0 resources and 0 outputs, so
+there was nothing to move. Then, from `infra/bootstrap`:
+
+```bash
+terraform init -reconfigure -backend-config=backend.hcl -input=false
+```
+
+`-reconfigure` only rewrites the local `.terraform/` folder. If the old state
+had held resources, `-migrate-state` would have been the right choice.
+
+I didn't add `-reconfigure` to the script. Without it, `init` still warns me if
+`backend.hcl` is ever pointed somewhere else by mistake.
+
+### How to check
+
+```bash
+./infra/bootstrap/bootstrap.sh plan
+```
+
+`init` should finish with `Terraform has been successfully initialized!`.
