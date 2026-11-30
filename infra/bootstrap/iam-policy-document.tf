@@ -1,38 +1,31 @@
-// iam-policy-document.tf
+// policy documents for the cluster runner role. created + attached in iam-policies.tf
 //
-// Policy documents intended for the cluster runner role named by
-// local.cluster_runner.role_name. Defining these documents does not attach them;
-// policy creation and attachment are configured separately in iam-policies.tf.
+// how it's scoped:
+//   - names/ARNs use local.project.name wherever the service allows it
+//   - EC2 create/change uses "*" resources + Project tag conditions. that's a
+//     choice - plenty of EC2 actions take ARNs too
+//   - the cluster stack has to tag everything Project = local.project.name
+//     (default_tags). nothing in here sets that up
+//   - region is pinned with ARNs or aws:RequestedRegion. S3 is scoped by
+//     bucket/object name, IAM is global
 //
-// The general approach:
-//   - Resource ARNs use local.project.name where a naming restriction is used.
-//   - EC2 creation and network changes use tag conditions with wildcard resources.
-//     Many EC2 actions also support resource ARN patterns; tags are the approach
-//     chosen here, rather than a consequence of resource IDs being unknown.
-//   - The cluster stack must supply Project = local.project.name on creation,
-//     for example through provider default_tags. That setup is not defined here.
-//   - Most regional access is scoped through ARNs or aws:RequestedRegion.
-//     EC2 tagging is restricted to the configured account and region.
-//     S3 access is scoped by bucket/object names. IAM resources are global.
+// these are allows, not a boundary - other policies can still add more.
+// a matching tag only means "this project", not "this role created it".
 //
-// These are Allow statements, not an exclusive permissions boundary. Other
-// policies can grant additional access. Matching project tags identify resources
-// eligible for these statements; they do not prove who created a resource.
+// not covered yet: RunInstances and inline role policies, so no promise a full
+// cluster apply/destroy works with just this.
 //
-// RunInstances and inline role policy actions are currently absent. This file
-// alone does not establish that a full cluster apply/destroy will succeed.
-//
-// Current values expected from locals.tf:
+// values from locals.tf:
 //   local.project.name = "vllm-eks-serving-stack"
 //   local.aws.region   = "eu-west-2"
-//   local.aws.account  = data.aws_caller_identity.current.account_id
+//   local.aws.account  = var.account_id
 
 locals {
-  // Required project tag for the tag-conditioned statements below
+  // the tag every tag-conditioned statement below looks for
   tag_key   = "Project"
   tag_value = local.project.name
 
-  // ARN prefixes. Writing these out in full in every statement got unreadable fast.
+  // ARN prefixes - writing these out in full every time got unreadable fast
   ec2_arn  = "arn:aws:ec2:${local.aws.region}:${local.aws.account}"
   eks_arn  = "arn:aws:eks:${local.aws.region}:${local.aws.account}"
   kms_arn  = "arn:aws:kms:${local.aws.region}:${local.aws.account}"
@@ -41,7 +34,7 @@ locals {
   iam_arn  = "arn:aws:iam::${local.aws.account}"
 
   // EC2 calls that create something and tag it in the same request.
-  // Used by TagOnCreate; RetagOwned separately permits later tag changes.
+  // used by TagOnCreate (RetagOwned handles tag edits later)
   ec2_create_actions = [
     "CreateVpc",
     "CreateSubnet",
@@ -54,26 +47,52 @@ locals {
   ]
 }
 
-data "aws_iam_policy_document" "trust" {
+data "aws_iam_policy_document" "cluster_runner_trust" {
+  // me from my laptop - backup so I can still destroy the cluster if CI breaks
   statement {
-    sid     = "RoleTrustPolicy"
+    sid     = "BootstrapRunnerUser"
     effect  = "Allow"
     actions = ["sts:AssumeRole"]
 
     principals {
-      type = "AWS"
-      identifiers = [
-        "arn:aws:iam::${local.aws.account}:user/${var.bootstrap_runner}"
-      ]
+      type        = "AWS"
+      identifiers = ["arn:aws:iam::${local.aws.account}:user/${var.bootstrap_runner}"]
+    }
+  }
+
+  // github actions, short-lived OIDC token, no stored keys
+  statement {
+    sid     = "GitHubActions"
+    effect  = "Allow"
+    actions = ["sts:AssumeRoleWithWebIdentity"]
+
+    principals {
+      type        = "Federated"
+      identifiers = [data.aws_iam_openid_connect_provider.github.arn]
+    }
+
+    // token has to be meant for STS
+    condition {
+      test     = "StringEquals"
+      variable = "token.actions.githubusercontent.com:aud"
+      values   = ["sts.amazonaws.com"]
+    }
+
+    // ...and come from my repo. the * means any branch, tag, PR or environment,
+    // so anyone who can push a branch or run a workflow there can assume this
+    // role (see SECURITY.md)
+    condition {
+      test     = "StringLike"
+      variable = "token.actions.githubusercontent.com:sub"
+      values   = ["repo:${var.github_owner}/${var.github_repo}:*"]
     }
   }
 }
 // -----------------------------------------------------------------------------
 // Terraform state
 // -----------------------------------------------------------------------------
-// These statements grant object access only to the named state and lock files.
-// Bucket listing is restricted to the project's infra prefix. Other attached
-// policies may independently grant broader access.
+// only the state file and its lock file, and listing only under our prefix.
+// other attached policies could still give more
 
 data "aws_iam_policy_document" "s3" {
   statement {
@@ -82,11 +101,11 @@ data "aws_iam_policy_document" "s3" {
     actions   = ["s3:ListBucket"]
     resources = ["arn:aws:s3:::${var.bucket_name}"]
 
-    // ListBucket is a bucket-level action, so limit it to our folder by prefix
+    // ListBucket is bucket-level, so limit it to our folder by prefix
     condition {
       test     = "StringLike"
       variable = "s3:prefix"
-      values   = ["${local.project.name}/infra/*"]
+      values   = ["projects/${local.project.name}/terraform/state/main/*"]
     }
   }
 
@@ -95,15 +114,17 @@ data "aws_iam_policy_document" "s3" {
     effect  = "Allow"
     actions = ["s3:GetObject", "s3:PutObject"]
     resources = [
-      "arn:aws:s3:::${var.bucket_name}/${local.project.name}/infra/terraform.tfstate",
+      "arn:aws:s3:::${var.bucket_name}/projects/${local.project.name}/terraform/state/main/terraform.tfstate",
     ]
   }
-  // Unlocking deletes the lock object; it does not need to delete the state.
+  // unlocking deletes the lock file. it never needs to delete the state
   statement {
-    sid       = "StateLockFile"
-    effect    = "Allow"
-    actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
-    resources = ["arn:aws:s3:::${var.bucket_name}/${local.project.name}/infra/terraform.tfstate.tflock"]
+    sid     = "StateLockFile"
+    effect  = "Allow"
+    actions = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+    resources = [
+      "arn:aws:s3:::${var.bucket_name}/projects/${local.project.name}/terraform/state/main/terraform.tfstate.tflock"
+    ]
   }
 }
 
@@ -111,11 +132,11 @@ data "aws_iam_policy_document" "s3" {
 // -----------------------------------------------------------------------------
 // Network (VPC, subnets, gateways, routes)
 // -----------------------------------------------------------------------------
-// These statements use wildcard resources with project tag conditions:
-//   - creation requires Project = local.project.name in the request
-//   - changes/deletion require the matching resource tag where AWS supports it
-// A matching tag can exist on resources created by another principal. Check each
-// action's resource and condition-key support before relying on this grouping.
+// "*" resources + Project tag:
+//   create -> tag has to be in the request
+//   change -> resource has to already have the tag (where AWS supports it)
+// anything else with the same tag matches too, so this isn't ownership.
+// still need to check each action actually supports these conditions
 
 data "aws_iam_policy_document" "network" {
   statement {
@@ -158,9 +179,8 @@ data "aws_iam_policy_document" "network" {
       "ec2:DisassociateAddress",
       "ec2:DeleteNatGateway",
       "ec2:DeleteRouteTable",
-      // Route and association operations authorize against their parent EC2
-      // resources. Each action's supported resources and tag conditions must be
-      // checked separately; grouping them here does not establish compatibility.
+      // routes/associations get authorized against their parent resources.
+      // haven't verified each one works with the tag condition yet
       "ec2:CreateRoute",
       "ec2:DeleteRoute",
       "ec2:AssociateRouteTable",
@@ -180,9 +200,8 @@ data "aws_iam_policy_document" "network" {
     }
   }
 
-  // Intended to permit tagging as part of resource creation, rather than
-  // granting unrestricted tagging of existing resources. ec2:CreateAction must
-  // match AWS's action-name values (without the ec2: prefix).
+  // tagging only as part of a create call, not tagging random existing stuff.
+  // CreateAction values are action names without the ec2: prefix
   statement {
     sid       = "TagOnCreate"
     effect    = "Allow"
@@ -196,7 +215,7 @@ data "aws_iam_policy_document" "network" {
     }
   }
 
-  // Later tag edits require an existing matching Project tag, regardless of creator.
+  // later tag edits - resource needs the Project tag already, whoever made it
   statement {
     sid       = "RetagOwned"
     effect    = "Allow"
@@ -210,9 +229,7 @@ data "aws_iam_policy_document" "network" {
     }
   }
 
-  // Terraform uses discovery calls during refresh. This broad Describe* grant
-  // uses wildcard resources and a region condition; resource-level support
-  // varies by action.
+  // terraform refresh needs Describe*. broad, only pinned to the region
   statement {
     sid       = "Ec2ReadOnly"
     effect    = "Allow"
@@ -231,9 +248,8 @@ data "aws_iam_policy_document" "network" {
 // -----------------------------------------------------------------------------
 // Security groups
 // -----------------------------------------------------------------------------
-// Creation requires the Project request tag. The cluster stack must supply it,
-// for example through default_tags. Changes target matching tagged security
-// groups in the configured account and region.
+// create needs the Project tag in the request (cluster stack, via default_tags).
+// changes only on tagged SGs in this account/region
 
 data "aws_iam_policy_document" "security_group" {
   statement {
@@ -273,9 +289,8 @@ data "aws_iam_policy_document" "security_group" {
     }
   }
 
-  // Tagged rule creation also authorizes the new security-group-rule resource.
-  // The security-group permission above still requires a matching Project tag.
-  // AWS evaluates the rule resource when the request includes TagSpecifications.
+  // when a rule is created with tags, AWS also checks the new
+  // security-group-rule resource. the SG itself still needs the tag (above)
   statement {
     sid    = "SgRules"
     effect = "Allow"
@@ -291,14 +306,13 @@ data "aws_iam_policy_document" "security_group" {
 // -----------------------------------------------------------------------------
 // Nodes
 // -----------------------------------------------------------------------------
-// Permissions for launch templates, public EKS AMI parameters and Auto Scaling
-// discovery. The cluster stack must be configured to use the covered resources.
+// launch templates, EKS AMI lookups, ASG describe.
 //
-// ec2:RunInstances is absent. AWS documents that callers of CreateNodegroup or
-// UpdateNodegroupVersion need ec2:RunInstances and ec2:CreateTags when tagging
-// instances through a launch template. Service-linked roles do not remove that
-// caller requirement. Review the permissions before using that configuration.
-// Reference: https://docs.aws.amazon.com/eks/latest/userguide/launch-templates.html
+// RunInstances is missing for now. AWS says whoever calls CreateNodegroup /
+// UpdateNodegroupVersion needs RunInstances + CreateTags when a launch template
+// tags instances - the service-linked role doesn't cover it. sort this out
+// before using launch templates.
+// https://docs.aws.amazon.com/eks/latest/userguide/launch-templates.html
 
 data "aws_iam_policy_document" "node" {
   statement {
@@ -335,8 +349,8 @@ data "aws_iam_policy_document" "node" {
     }
   }
 
-  // These are public parameters AWS publishes (latest EKS AMI per version).
-  // Note the empty account field in the ARN: they're owned by AWS, not me.
+  // public parameters AWS publishes (latest EKS AMI per version).
+  // empty account field in the ARN: AWS owns them, not me
   statement {
     sid       = "EksAmiLookup"
     effect    = "Allow"
@@ -344,7 +358,7 @@ data "aws_iam_policy_document" "node" {
     resources = ["arn:aws:ssm:${local.aws.region}::parameter/aws/service/eks/*"]
   }
 
-  // Broad Auto Scaling discovery, scoped here by requested region
+  // broad ASG describe, only pinned to the region
   statement {
     sid       = "AutoScalingReadOnly"
     effect    = "Allow"
@@ -363,9 +377,8 @@ data "aws_iam_policy_document" "node" {
 // -----------------------------------------------------------------------------
 // EKS
 // -----------------------------------------------------------------------------
-// The cluster stack must name its cluster exactly local.project.name to match
-// these ARNs. Node groups, add-ons and access entries use that cluster name
-// in their resource paths.
+// cluster has to be named exactly local.project.name or none of this matches.
+// node groups, add-ons and access entries all hang off that name
 
 data "aws_iam_policy_document" "eks" {
   statement {
@@ -391,7 +404,7 @@ data "aws_iam_policy_document" "eks" {
       "eks:UpdateAddon",
       "eks:DescribeAddon",
       "eks:ListAddons",
-      // Access entries and policy associations configure EKS API-based access
+      // access entries (who can use the cluster API)
       "eks:CreateAccessEntry",
       "eks:DeleteAccessEntry",
       "eks:DescribeAccessEntry",
@@ -412,8 +425,7 @@ data "aws_iam_policy_document" "eks" {
     ]
   }
 
-  // Account/region-level discovery, including add-on compatibility for the
-  // Kubernetes version selected by the cluster stack.
+  // account/region-wide lookups, incl. which add-on versions fit the k8s version
   statement {
     sid    = "EksReadOnly"
     effect = "Allow"
@@ -436,16 +448,13 @@ data "aws_iam_policy_document" "eks" {
 // -----------------------------------------------------------------------------
 // IAM: the roles EKS itself uses
 // -----------------------------------------------------------------------------
-// This is the risky part. Anything that can create roles, attach policies and
-// pass roles can, if you're careless, hand itself admin. So each piece is
-// fenced off separately.
+// the risky bit. create role + attach policy + pass role = it can give itself
+// admin if I'm careless, so each one is fenced off separately.
+// no region condition anywhere here - IAM is global.
 //
-// No region condition anywhere here: IAM is global.
-//
-// Covered roles must have no IAM path and names starting with local.project.name.
-// Configure both cluster and node role names accordingly; module defaults depend
-// on the selected module version and inputs. With the current project name, an
-// example node role name is "vllm-eks-serving-stack-node-cpu".
+// roles need no path and a name starting with local.project.name. set the
+// cluster/node role names explicitly, module defaults vary by version.
+// e.g. "vllm-eks-serving-stack-node-cpu"
 
 data "aws_iam_policy_document" "eks_role" {
   statement {
@@ -465,10 +474,8 @@ data "aws_iam_policy_document" "eks_role" {
     resources = ["${local.iam_arn}:role/${local.project.name}*"]
   }
 
-  // This statement permits attachment/detachment of the listed AWS-managed
-  // policies and account policies named with the project prefix. It does not
-  // directly allow AWS AdministratorAccess, but project policies can contain
-  // equally broad permissions; the policy-content risk remains below.
+  // only these AWS policies + our own prefixed ones. AdministratorAccess isn't
+  // on the list, but a project policy could be just as broad (see TODO below)
   statement {
     sid       = "AttachOnlyEksPolicies"
     effect    = "Allow"
@@ -488,13 +495,12 @@ data "aws_iam_policy_document" "eks_role" {
     }
   }
 
-  // Any custom managed policies created by the cluster stack must use the
-  // project prefix to match these ARNs.
+  // custom policies from the cluster stack need the project prefix to match.
   //
-  // TODO: arbitrary policy content can be created and attached to matching roles.
-  // Mitigation requires an appropriate permissions boundary on every covered
-  // role and enforcement that it cannot be omitted or removed. No such boundary
-  // requirement is implemented by these statements.
+  // TODO: this still lets the runner write any policy content and attach it to
+  // a matching role -> privilege escalation. fix = a permissions boundary
+  // required on every covered role, that can't be skipped or removed. not done
+  // yet (see SECURITY.md)
   statement {
     sid    = "OwnPolicies"
     effect = "Allow"
@@ -510,7 +516,7 @@ data "aws_iam_policy_document" "eks_role" {
   }
 
   // PassRole is how the cluster role gets handed to EKS and the node role to the
-  // node group. Restricted to our roles, and only to those two services.
+  // node group. only our roles, and only to those two services
   statement {
     sid       = "PassOwnRolesToEks"
     effect    = "Allow"
@@ -525,8 +531,7 @@ data "aws_iam_policy_document" "eks_role" {
   }
 
   // AWS creates these helper roles itself the first time a service is used in
-  // the account. After the first successful apply they already exist, but a
-  // fresh account needs this once.
+  // the account. after the first apply they exist, but a fresh account needs this once
   statement {
     sid       = "ServiceLinkedRoles"
     effect    = "Allow"
@@ -544,9 +549,8 @@ data "aws_iam_policy_document" "eks_role" {
     }
   }
 
-  // IRSA requires an IAM OIDC provider for the cluster issuer. This ARN pattern
-  // covers issuer IDs in the configured region/account, not just this project.
-  // The wildcard allows the generated issuer ID.
+  // IRSA needs an OIDC provider for the cluster's issuer. the * is the generated
+  // issuer ID - it matches any EKS issuer in this account/region, not just ours
   statement {
     sid    = "ClusterOidcProvider"
     effect = "Allow"
@@ -559,22 +563,21 @@ data "aws_iam_policy_document" "eks_role" {
     resources = ["${local.iam_arn}:oidc-provider/oidc.eks.${local.aws.region}.amazonaws.com/id/*"]
   }
 
-  // Inline policy actions PutRolePolicy / GetRolePolicy / DeleteRolePolicy are
-  // absent. Whether they are needed depends on the cluster module version and
-  // configuration; managed policy permissions do not cover inline policies.
+  // no Put/Get/DeleteRolePolicy (inline policies). might be needed depending on
+  // the module version - managed policy perms don't cover inline ones
 }
 
 
 // -----------------------------------------------------------------------------
 // KMS: the key that encrypts Kubernetes Secrets
 // -----------------------------------------------------------------------------
-// These permissions support a customer-managed key if the cluster stack creates
-// one for Kubernetes Secrets encryption. Module defaults depend on its version
-// and inputs. Key creation requires the Project request tag; key management
-// requires a matching resource tag. Alias permissions use their own ARN scope.
+// only matters if the cluster stack creates its own key (depends on module
+// version/inputs). create needs the Project request tag, manage needs the tag
+// on the key, aliases have their own ARN scope.
+// tag-based key management is still an open risk - see SECURITY.md
 
 data "aws_iam_policy_document" "kms" {
-  // Key creation uses wildcard resources with request-tag and region conditions.
+  // "*" resources, but needs the request tag + region
   statement {
     sid       = "KeyCreateTagged"
     effect    = "Allow"
@@ -604,8 +607,8 @@ data "aws_iam_policy_document" "kms" {
       "kms:GetKeyRotationStatus",
       "kms:EnableKeyRotation",
       "kms:ListResourceTags",
-      // Alias operations are checked against both the key and the alias,
-      // so they show up here and in OwnAliases below
+      // alias calls are checked against both the key and the alias,
+      // so they're here and in OwnAliases below
       "kms:CreateAlias",
       "kms:DeleteAlias",
     ]
@@ -625,10 +628,9 @@ data "aws_iam_policy_document" "kms" {
     resources = ["${local.kms_arn}:alias/eks/${local.project.name}*"]
   }
 
-  // Allows grant creation when an AWS service integrated with KMS sends the
-  // request on the principal's behalf. GrantIsForAWSResource checks that request
-  // context; it does not itself restrict the grantee to a service principal.
-  // Reference: https://docs.aws.amazon.com/kms/latest/developerguide/grant-authorization.html
+  // grants only when an AWS service asks for one on my behalf.
+  // GrantIsForAWSResource checks that - it doesn't limit who the grantee is
+  // https://docs.aws.amazon.com/kms/latest/developerguide/grant-authorization.html
   statement {
     sid       = "GrantsForAwsServicesOnly"
     effect    = "Allow"
@@ -652,8 +654,8 @@ data "aws_iam_policy_document" "kms" {
 // -----------------------------------------------------------------------------
 // CloudWatch Logs
 // -----------------------------------------------------------------------------
-// EKS control-plane logs use /aws/eks/<cluster name>/cluster. These permissions
-// allow managing retention; the cluster stack must set the retention period.
+// EKS control-plane logs go to /aws/eks/<cluster name>/cluster.
+// the cluster stack has to set the retention period
 
 data "aws_iam_policy_document" "logs" {
   statement {
@@ -669,7 +671,7 @@ data "aws_iam_policy_document" "logs" {
     resources = ["${local.logs_arn}:log-group:/aws/eks/${local.project.name}/*"]
   }
 
-  // Can't be narrowed to a single log group
+  // can't be narrowed to a single log group
   statement {
     sid       = "LogsReadOnly"
     effect    = "Allow"
@@ -688,9 +690,9 @@ data "aws_iam_policy_document" "logs" {
 // -----------------------------------------------------------------------------
 // ECR (Phase 7: the gateway image)
 // -----------------------------------------------------------------------------
-// Open question: the repo should outlive the cluster (I destroy the cluster
-// every session but want to keep my images). It might belong in bootstrap
-// instead. Leaving it here for now.
+// open question: the repo should outlive the cluster (I destroy the cluster
+// every session but want to keep my images). might belong in bootstrap
+// instead. leaving it here for now.
 
 data "aws_iam_policy_document" "ecr" {
   statement {
@@ -703,7 +705,7 @@ data "aws_iam_policy_document" "ecr" {
       "ecr:PutLifecyclePolicy", // keep only the last N images
       "ecr:GetLifecyclePolicy",
       "ecr:PutImageScanningConfiguration",
-      // Supports reading repository tags and applying tag changes
+      // tags
       "ecr:TagResource",
       "ecr:ListTagsForResource",
     ]
