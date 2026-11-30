@@ -20,6 +20,17 @@ creds="$(aws configure export-credentials --format env)"
 eval "$creds"
 unset AWS_PROFILE # use the keys only
 
+# github provider (github.tf) reads GITHUB_TOKEN. use one I've exported
+# (ideally a fine-grained token for just this repo), else my gh login
+if [[ -z "${GITHUB_TOKEN:-}" ]]; then
+  echo "checking github login..."
+  if ! GITHUB_TOKEN="$(gh auth token 2>/dev/null)"; then
+    echo "no github token. run: gh auth login (or export GITHUB_TOKEN)"
+    exit 1
+  fi
+fi
+export GITHUB_TOKEN
+
 action="${1:-}"
 case "$action" in
   plan | apply | destroy) ;;
