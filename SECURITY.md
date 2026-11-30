@@ -10,8 +10,9 @@ privileges or that an EKS deployment has been tested.
 | Area | Restriction in the code | Limit to keep in mind |
 | --- | --- | --- |
 | Role trust | One named IAM user in the current account can assume the runner role | No MFA condition is enforced here; access to that user still matters |
+| GitHub Actions trust | OIDC tokens must have audience `sts.amazonaws.com` and subject `repo:<owner>/<repo>:*` | The wildcard accepts any branch, tag, pull request or environment in that repo, so anyone who can push a branch or run a workflow there can assume the runner role. Narrow it to `ref:refs/heads/main` or a GitHub environment before relying on it |
 | Sessions | Runner role maximum session duration is one hour | This does not revoke sessions already issued |
-| Terraform state | Object access names the cluster state and lock files; listing requires the project infra prefix | The state bucket's encryption, public-access settings and versioning are managed outside this module |
+| Terraform state | Object access names the cluster state and lock files; listing requires the cluster state folder prefix (`projects/<project>/terraform/state/main/`) | The state bucket's encryption, public-access settings and versioning are managed outside this module |
 | State deletion | DeleteObject is allowed on the lock file only | State read/write access is still sensitive |
 | EC2 creation | Explicit creation actions require a matching Project request tag and the configured region | Parent resource authorization varies by action and needs a real deployment check |
 | EC2 changes | Network mutations require a matching Project resource tag; security groups and launch templates also use account/region ARN scopes | Tags identify a project, not the creator of a resource |
