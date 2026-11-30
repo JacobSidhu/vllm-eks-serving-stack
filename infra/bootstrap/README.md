@@ -7,11 +7,15 @@ else runs as:
   max session
 - **nine managed policies** for it (state, network, security groups, nodes, EKS,
   EKS roles, KMS, logs, ECR), each attached only to that role
+- a GitHub **`cluster` environment** in my repo that only runs on `main`, with
+  the role ARN stored in it as the variable `AWS_ROLE_ARN`
 
 Two things can assume the role:
 
 - my IAM user (`bootstrap_runner`), as a backup way in if CI breaks
-- GitHub Actions in my repo, through OIDC, so no stored keys
+- GitHub Actions jobs that run in the `cluster` environment, through OIDC, so no
+  stored keys. Jobs on other branches or PRs get a different OIDC subject and
+  can't match the trust policy
 
 It doesn't create the state bucket, my IAM user, GitHub's OIDC provider, or any
 VPC/EKS resources. Those either already exist or belong to the cluster stack.
@@ -32,9 +36,15 @@ still open.
 - GitHub's OIDC provider (`token.actions.githubusercontent.com`) already in the
   account. This stack only looks it up. It's shared with other projects, so
   destroying bootstrap leaves it alone.
+- A GitHub token that can manage environments and variables on the repo. The
+  script uses `GITHUB_TOKEN` if it's set, otherwise `gh auth token`. A
+  fine-grained token limited to this repo, with **Administration** and
+  **Variables** read/write, is safer than the full `gh` login token.
+- Environments with branch rules need a public repo, or a paid GitHub plan for
+  a private one. Check this before applying.
 
 The AWS provider is pinned to 5.x (locked at 5.100.0). Moving to 6.x is its own
-change.
+change. The GitHub provider is `integrations/github` 6.x (locked at 6.13.0).
 
 ## Setup
 
@@ -75,8 +85,9 @@ What the script does:
 1. checks I'm logged in (`AWS_PROFILE`, default `bootstrap-runner`)
 2. exports the login session as temporary keys. Provider 5.x can't read
    `aws login` sessions directly (see [TROUBLESHOOTING.md](../../TROUBLESHOOTING.md))
-3. `terraform init` with `backend.hcl`
-4. runs the action, never with `-auto-approve`
+3. sets `GITHUB_TOKEN` for the GitHub provider, from the environment or `gh`
+4. `terraform init` with `backend.hcl`
+5. runs the action, never with `-auto-approve`
 
 The exported keys are short-lived. If a long apply fails with an expired token,
 log in again and rerun.
@@ -94,11 +105,36 @@ Look through the IAM changes in every plan before applying.
 | `iam-roles.tf` | GitHub OIDC provider lookup and the runner role |
 | `iam-policy-document.tf` | trust policy and all the permission documents |
 | `iam-policies.tf` | managed policies and their attachments |
+| `github.tf` | `cluster` environment, its `main`-only rule, the `AWS_ROLE_ARN` variable, and the role ARN output |
 | `.terraform.lock.hcl` | locked provider version and hashes |
 
 `iam-policies.tf` uses `aws_iam_policy_attachment` on purpose. It's exclusive,
 so it owns the full list of who has each policy. Don't attach these policies to
 anything else outside this file.
+
+## Using the role from a workflow
+
+A job gets the role by running in the `cluster` environment:
+
+```yaml
+permissions:
+  contents: read
+  id-token: write # lets the job ask GitHub for an OIDC token
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    environment: cluster # required, or the trust policy rejects the token
+    steps:
+      - uses: aws-actions/configure-aws-credentials@<full commit SHA> # v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: eu-west-2
+```
+
+Because the environment only allows `main`, PRs can't use the role. To add an
+approval before every run, add yourself as a required reviewer on the
+environment in GitHub's settings.
 
 ## What the cluster stack has to match
 
