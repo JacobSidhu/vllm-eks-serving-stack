@@ -1,27 +1,17 @@
-// iam-policies.tf
-//
-// Creates managed IAM policies from the documents in iam-policy-document.tf.
-// Each policy gets the runner role's name followed by its map key, so the
-// permissions are easy to identify in AWS.
-//
-// Each managed policy is attached to the same runner role. This attachment
-// resource owns the complete list of identities attached to each policy, so
-// these policies are dedicated to the runner. List any additional intended
-// identities here before sharing them elsewhere.
-//
-// Iterate over the policy resources directly so new policy documents cannot
-// be accidentally left out of a second, manually maintained attachment map.
+// attach every policy below to the runner role.
+// aws_iam_policy_attachment is exclusive on purpose: it owns the full list of who
+// has each policy, so these stay runner-only. if anything else ever needs one,
+// add it here, not somewhere else.
+// loops over the policies directly so a new one can't be missed in a second map
 resource "aws_iam_policy_attachment" "cluster_runner" {
-  for_each = aws_iam_policy.cluster_runner
-  name     = "${local.cluster_runner.role_name}-${each.key}"
-  // Each value above supplies the policy ARN for this attachment.
+  for_each   = aws_iam_policy.cluster_runner
+  name       = "${local.cluster_runner.role_name}-${each.key}"
   roles      = [aws_iam_role.cluster_runner.name]
   policy_arn = each.value.arn
 }
 
-// Turn each policy document into a separate AWS managed policy.
-// The keys identify policy instances, such as cluster_runner["network"].
-// eks_node uses the eks_role document for the IAM roles used by EKS.
+// one managed policy per document, e.g. cluster_runner["network"].
+// eks_node uses the eks_role document (the IAM roles EKS itself uses)
 resource "aws_iam_policy" "cluster_runner" {
   for_each = {
     s3             = data.aws_iam_policy_document.s3.json
@@ -34,7 +24,6 @@ resource "aws_iam_policy" "cluster_runner" {
     kms            = data.aws_iam_policy_document.kms.json
     logs           = data.aws_iam_policy_document.logs.json
   }
-  name = "${local.cluster_runner.role_name}-${each.key}"
-  // Each document supplies the JSON permissions; this resource creates the policy.
+  name   = "${local.cluster_runner.role_name}-${each.key}"
   policy = each.value
 }
