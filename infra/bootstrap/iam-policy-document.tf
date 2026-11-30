@@ -78,13 +78,13 @@ data "aws_iam_policy_document" "cluster_runner_trust" {
       values   = ["sts.amazonaws.com"]
     }
 
-    // ...and come from my repo. the * means any branch, tag, PR or environment,
-    // so anyone who can push a branch or run a workflow there can assume this
-    // role (see SECURITY.md)
+    // ...and come from a job in my repo's cluster environment. no wildcard:
+    // branches and PRs get a different subject and can't match. the environment
+    // itself only allows main (github.tf)
     condition {
-      test     = "StringLike"
+      test     = "StringEquals"
       variable = "token.actions.githubusercontent.com:sub"
-      values   = ["repo:${var.github_owner}/${var.github_repo}:*"]
+      values   = ["repo:${var.github_owner}/${var.github_repo}:environment:${local.github.environment}"]
     }
   }
 }
