@@ -1,85 +1,133 @@
-# Bootstrap IAM
+# Bootstrap
 
-This directory creates the cluster runner role and nine managed policies. It
-does not create the state bucket, the bootstrap IAM user, a VPC or an EKS cluster.
-Use an existing bootstrap identity with enough permission to create this IAM
-configuration. The runner role is intended for later cluster work.
+One-time stack, run by hand from my laptop. It creates the role that everything
+else runs as:
 
-## Prerequisites
+- the **cluster runner role** (`vllm-eks-serving-stack-cluster-runner`), one-hour
+  max session
+- **nine managed policies** for it (state, network, security groups, nodes, EKS,
+  EKS roles, KMS, logs, ECR), each attached only to that role
 
-- Terraform 1.10 or newer, below 2.0. CI currently uses 1.17.1.
-- AWS CLI v2, an existing same-account IAM user and an authenticated AWS profile.
-- An existing S3 state bucket in eu-west-2. Configure private access, versioning,
-  encryption and a transport-security policy on that bucket separately; this
-  module does not enforce its settings.
+Two things can assume the role:
 
-The AWS provider remains on major version 5, locked to 5.100.0. Upgrading it is
-a separate change requiring review. The Terraform minimum is 1.10 because the
-backend example uses native S3 lockfiles.
+- my IAM user (`bootstrap_runner`), as a backup way in if CI breaks
+- GitHub Actions in my repo, through OIDC, so no stored keys
 
-## Local setup
+It doesn't create the state bucket, my IAM user, GitHub's OIDC provider, or any
+VPC/EKS resources. Those either already exist or belong to the cluster stack.
 
-From this directory:
+This isn't a finished or production-tested setup. Read [SECURITY.md](../../SECURITY.md)
+before applying it. The IAM escalation and KMS tagging risks listed there are
+still open.
 
-```powershell
-Copy-Item terraform.tfvars.example terraform.tfvars
-Copy-Item backend.hcl.example backend.hcl
+## What needs to exist first
+
+- Terraform >= 1.10, < 2.0 (CI uses 1.17.1). 1.10 is the minimum because the
+  backend uses S3 native lockfiles.
+- AWS CLI v2 and Git Bash (the script is bash).
+- An IAM user in the same account, logged in with `aws login`.
+- An S3 bucket for state in eu-west-2. Its versioning, encryption, public
+  access block and TLS-only policy are set up outside this stack. Nothing here
+  checks them.
+- GitHub's OIDC provider (`token.actions.githubusercontent.com`) already in the
+  account. This stack only looks it up. It's shared with other projects, so
+  destroying bootstrap leaves it alone.
+
+The AWS provider is pinned to 5.x (locked at 5.100.0). Moving to 6.x is its own
+change.
+
+## Setup
+
+From `infra/bootstrap`:
+
+```bash
+cp terraform.tfvars.example terraform.tfvars
+cp backend.hcl.example backend.hcl
 ```
 
-Edit both local files. `bucket_name` is the state bucket the future runner may
-access. `bootstrap_runner` is the existing IAM user's name without a path or ARN.
-The example backend key stores bootstrap state separately from the cluster state
-key allowed by the runner policy.
+Both copies are git-ignored. Fill in:
 
-Authenticate using your existing profile. If using `aws login` with provider 5,
-follow the credential-process workaround in [the troubleshooting log](../../TROUBLESHOOTING.md).
-Then initialize and inspect the plan:
-
-```powershell
-$env:AWS_PROFILE = "bootstrap-terraform"
-terraform init --backend-config=backend.hcl
-terraform plan
-```
-
-Review IAM additions and removals before running `terraform apply` yourself.
-Initialization can access the configured state backend. The backend file contains
-settings only; put no access keys in it.
-
-## File map
-
-| File | Purpose |
+| Value | What it is |
 | --- | --- |
-| terraform.tf | Terraform/provider requirements and AWS region |
-| locals.tf | Project naming, account lookup and role settings |
-| varriabes.tf | Input declarations; filename spelling retained from the original setup |
-| iam-policy-document.tf | Trust policy and service permission documents |
-| iam-policies.tf | Managed policies and their exclusive attachments |
-| iam-roles.tf | One runner role with a one-hour maximum session |
-| .terraform.lock.hcl | Provider selection and verified package hashes |
+| `account_id` | AWS account this may run in. The provider refuses any other account |
+| `bucket_name` | state bucket the runner role gets access to |
+| `bootstrap_runner` | my IAM user name, no ARN or path |
+| `github_owner` | GitHub user/org that owns the repo |
+| `github_repo` | repo name only, without the owner |
 
-The cluster stack must use the same project name and supply `Project` tags to
-match these permissions. In its provider, configure `default_tags` with
-`Project = "vllm-eks-serving-stack"`. That cluster configuration is not present
-in this repository yet.
+In `backend.hcl`, keep the bootstrap state key separate from the cluster's. Don't
+put access keys in it.
 
-Read [SECURITY.md](../../SECURITY.md) before deployment. In particular, creating
-custom IAM policies and attaching them to project roles is not a fully enforced
-least-privilege boundary, and runner policies must not be shared casually with
-other identities.
+## Running it
 
-## Offline AWS checks
+```bash
+aws login --profile bootstrap-runner
+./infra/bootstrap/bootstrap.sh plan
+./infra/bootstrap/bootstrap.sh apply     # asks for "yes"
+./infra/bootstrap/bootstrap.sh destroy   # asks for "yes"
+```
 
-```powershell
-# Use a separate data directory if this checkout already has a configured backend.
-$env:TF_DATA_DIR = Join-Path (Resolve-Path ../..).Path ".tools/terraform-validation"
+Anything after the action goes straight to terraform, e.g.
+`./infra/bootstrap/bootstrap.sh plan -target=aws_iam_role.cluster_runner`.
+
+What the script does:
+
+1. checks I'm logged in (`AWS_PROFILE`, default `bootstrap-runner`)
+2. exports the login session as temporary keys. Provider 5.x can't read
+   `aws login` sessions directly (see [TROUBLESHOOTING.md](../../TROUBLESHOOTING.md))
+3. `terraform init` with `backend.hcl`
+4. runs the action, never with `-auto-approve`
+
+The exported keys are short-lived. If a long apply fails with an expired token,
+log in again and rerun.
+
+Look through the IAM changes in every plan before applying.
+
+## Files
+
+| File | What's in it |
+| --- | --- |
+| `bootstrap.sh` | local wrapper: login check, credentials, init, plan/apply/destroy |
+| `terraform.tf` | Terraform/provider versions, S3 backend, region, allowed account |
+| `locals.tf` | project name, region/account, runner role settings |
+| `varriabes.tf` | inputs (filename typo kept from the original setup) |
+| `iam-roles.tf` | GitHub OIDC provider lookup and the runner role |
+| `iam-policy-document.tf` | trust policy and all the permission documents |
+| `iam-policies.tf` | managed policies and their attachments |
+| `.terraform.lock.hcl` | locked provider version and hashes |
+
+`iam-policies.tf` uses `aws_iam_policy_attachment` on purpose. It's exclusive,
+so it owns the full list of who has each policy. Don't attach these policies to
+anything else outside this file.
+
+## What the cluster stack has to match
+
+The permissions only work if the cluster stack:
+
+- names the EKS cluster exactly `vllm-eks-serving-stack`
+- tags everything `Project = "vllm-eks-serving-stack"`, easiest through
+  `default_tags` in the provider
+- names its IAM roles and policies with the `vllm-eks-serving-stack` prefix and
+  no IAM path
+- keeps its state at `projects/vllm-eks-serving-stack/terraform/state/main/terraform.tfstate` in the
+  state bucket, since that's the only state path the runner can read and write
+
+Tags only say which project a resource belongs to. They don't prove who created
+it, and they aren't a permissions boundary.
+
+## Checks without touching AWS
+
+```bash
+# separate data dir so this doesn't mess with the real S3 backend setup
+export TF_DATA_DIR="$PWD/../../.tools/terraform-validation"
 terraform fmt -check -recursive
 terraform init -backend=false -input=false -lockfile=readonly
 terraform validate
+unset TF_DATA_DIR
 ```
 
-These avoid AWS state and API access, although initialization may download the
-locked provider. Successful validation checks Terraform configuration; it does
-not prove AWS will authorize every action during a cluster apply or destroy.
+Run from `infra/bootstrap`. Init may download the locked provider, but nothing
+reads state or calls AWS. Passing validation only means the config is valid. It
+doesn't mean AWS will allow every action in a real cluster apply or destroy.
 
-After these checks, run `Remove-Item Env:TF_DATA_DIR` before using the normal
-S3-backed workflow again. This keeps validation data separate from backend metadata.
+The repo-wide Gitleaks and Trivy commands are in the [main README](../../README.md).
