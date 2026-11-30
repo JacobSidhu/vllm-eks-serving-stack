@@ -1,10 +1,8 @@
-data "aws_caller_identity" "current" {}
-
 locals {
 
   aws = {
     region  = "eu-west-2"
-    account = data.aws_caller_identity.current.account_id
+    account = var.account_id
   }
 
   project = {
