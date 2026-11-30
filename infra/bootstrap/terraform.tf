@@ -5,6 +5,10 @@ terraform {
       source  = "hashicorp/aws"
       version = "~> 5.0"
     }
+    github = {
+      source  = "integrations/github"
+      version = "~> 6.0"
+    }
   }
   backend "s3" {}
 }
@@ -12,4 +16,9 @@ terraform {
 provider "aws" {
   region              = local.aws.region
   allowed_account_ids = [local.aws.account]
+}
+
+// token comes from GITHUB_TOKEN (bootstrap.sh sets it)
+provider "github" {
+  owner = var.github_owner
 }
