@@ -7,13 +7,13 @@ else runs as:
   max session
 - **nine managed policies** for it (state, network, security groups, nodes, EKS,
   EKS roles, KMS, logs, ECR), each attached only to that role
-- a GitHub **`cluster` environment** in my repo that only runs on `main`, with
-  the role ARN stored in it as the variable `AWS_ROLE_ARN`
+- a GitHub **`vllm-eks-serving-stack-cluster` environment** in my repo that only runs on `main`,
+  holding everything the CD workflow needs (see [What goes into GitHub](#what-goes-into-github))
 
 Two things can assume the role:
 
 - my IAM user (`bootstrap_runner`), as a backup way in if CI breaks
-- GitHub Actions jobs that run in the `cluster` environment, through OIDC, so no
+- GitHub Actions jobs that run in the `vllm-eks-serving-stack-cluster` environment, through OIDC, so no
   stored keys. Jobs on other branches or PRs get a different OIDC subject and
   can't match the trust policy
 
@@ -64,6 +64,7 @@ Both copies are git-ignored. Fill in:
 | `bootstrap_runner` | my IAM user name, no ARN or path |
 | `github_owner` | GitHub user/org that owns the repo |
 | `github_repo` | repo name only, without the owner |
+| `admin_cidr` | my public IP as /32, passed to the cluster stack through GitHub |
 
 In `backend.hcl`, keep the bootstrap state key separate from the cluster's. Don't
 put access keys in it.
@@ -105,7 +106,7 @@ Look through the IAM changes in every plan before applying.
 | `iam-roles.tf` | GitHub OIDC provider lookup and the runner role |
 | `iam-policy-document.tf` | trust policy and all the permission documents |
 | `iam-policies.tf` | managed policies and their attachments |
-| `github.tf` | `cluster` environment, its `main`-only rule, the `AWS_ROLE_ARN` variable, and the role ARN output |
+| `github.tf` | the GitHub environment, its `main`-only rule, its variables and secret, and the role ARN output |
 | `.terraform.lock.hcl` | locked provider version and hashes |
 
 `iam-policies.tf` uses `aws_iam_policy_attachment` on purpose. It's exclusive,
@@ -114,7 +115,23 @@ anything else outside this file.
 
 ## Using the role from a workflow
 
-A job gets the role by running in the `cluster` environment:
+## What goes into GitHub
+
+`github.tf` writes these into the `vllm-eks-serving-stack-cluster` environment, so CI never needs them
+copied in by hand:
+
+| Name | Kind | Value |
+| --- | --- | --- |
+| `AWS_ROLE_ARN` | variable | the cluster runner role |
+| `TF_STATE_BUCKET` | variable | `bucket_name` |
+| `TF_STATE_KEY` | variable | the cluster state path from `locals.tf` |
+| `ADMIN_CIDR` | variable | `admin_cidr` |
+| `AWS_ACCOUNT_ID` | secret | `account_id` |
+
+The secret is masked in GitHub logs, but Terraform still keeps its value in the
+bootstrap state file. The state bucket has to stay private.
+
+A job gets the role by running in the `vllm-eks-serving-stack-cluster` environment:
 
 ```yaml
 permissions:
@@ -124,7 +141,7 @@ permissions:
 jobs:
   plan:
     runs-on: ubuntu-latest
-    environment: cluster # required, or the trust policy rejects the token
+    environment: vllm-eks-serving-stack-cluster # required, or the trust policy rejects the token
     steps:
       - uses: aws-actions/configure-aws-credentials@<full commit SHA> # v4
         with:
