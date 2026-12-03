@@ -250,3 +250,86 @@ I didn't add `-reconfigure` to the script. Without it, `init` still warns me if
 ```
 
 `init` should finish with `Terraform has been successfully initialized!`.
+
+## GitHub Actions could not assume the runner role
+
+- **Date:** 2026-12-03
+- **Stack:** `infra/bootstrap`, `.github/workflows/cd.yml`
+- **Status:** fix written, **not verified yet**. Needs a bootstrap apply and a CD run.
+
+### What happened
+
+The CD workflow failed at "Assume the cluster runner role" after 12 retries:
+
+```text
+Could not assume role with OIDC: Not authorized to perform sts:AssumeRoleWithWebIdentity
+```
+
+The IAM console showed "Not configured" next to the GitHub identity provider.
+That column is "Trusted identity propagation", an optional feature. It has
+nothing to do with this error. The provider itself existed with audience
+`sts.amazonaws.com`.
+
+### Why it happened
+
+The repo has GitHub's immutable OIDC subject turned on:
+
+```bash
+gh api repos/<owner>/<repo>/actions/oidc/customization/sub
+# "use_immutable_subject": true
+```
+
+So the token's subject carries the owner and repo ids,
+`repo:<owner>@<owner id>/<repo>@<repo id>:environment:<env>`. The trust policy
+expected `repo:<owner>/<repo>:environment:<env>`. The condition is
+`StringEquals`, so it never matched.
+
+### What I changed
+
+`github.tf` looks up the owner id (`data.github_user`) and repo id
+(`data.github_repository`) and builds `local.github_oidc_subject` in the
+immutable format. The trust policy uses that local. I kept the immutable
+format instead of turning it off in GitHub, because a re-created repo or
+account with the same name gets new ids and can't match.
+
+### How to check
+
+```bash
+./infra/bootstrap/bootstrap.sh apply
+```
+
+The plan should show only the trust policy on the runner role changing. Then
+run the Continuous Deployment workflow with `plan`. The "Assume the cluster
+runner role" step should pass.
+
+## Stale state lock after a failed apply
+
+- **Date:** 2026-12-03
+- **Stack:** `infra/bootstrap`
+- **Status:** fix given, not confirmed in this log yet
+
+### What happened
+
+An apply failed with the credential error above (provider fell back to EC2
+metadata). The next apply stopped with `Error acquiring the state lock` and
+`PreconditionFailed` (HTTP 412) from S3.
+
+### Why it happened
+
+The failed run couldn't delete its `.tflock` file, so the lock stayed in S3.
+The lock info named my own earlier run.
+
+### What I changed
+
+After checking no other Terraform run was using the bootstrap state, I exported
+the session keys the same way `bootstrap.sh` does and removed the lock:
+
+```bash
+terraform force-unlock <lock id from the error>
+```
+
+I didn't use `-lock=false`.
+
+### How to check
+
+`./infra/bootstrap/bootstrap.sh plan` gets past `Acquiring state lock`.
