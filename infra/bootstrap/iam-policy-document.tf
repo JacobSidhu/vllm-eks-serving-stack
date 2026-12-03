@@ -80,11 +80,12 @@ data "aws_iam_policy_document" "cluster_runner_trust" {
 
     // ...and come from a job in my repo's cluster environment. no wildcard:
     // branches and PRs get a different subject and can't match. the environment
-    // itself only allows main (github.tf)
+    // itself only allows main (github.tf). the subject uses github's immutable
+    // format (owner@id/repo@id), see local.github_oidc_subject in github.tf
     condition {
       test     = "StringEquals"
       variable = "token.actions.githubusercontent.com:sub"
-      values   = ["repo:${var.github_owner}/${var.github_repo}:environment:${local.github.environment}"]
+      values   = [local.github_oidc_subject]
     }
   }
 }
