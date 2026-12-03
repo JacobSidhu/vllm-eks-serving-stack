@@ -10,10 +10,5 @@ terraform {
 }
 
 provider "aws" {
-  region              = local.aws.region
-  allowed_account_ids = [local.aws.account]
-
-  default_tags {
-    tags = { Project = local.name }
-  }
+  region = "eu-west-2"
 }

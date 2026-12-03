@@ -1,7 +1,0 @@
-# Copy to backend.hcl and supply your own existing bucket.
-# Never place access keys in this file. Authentication comes from your AWS profile.
-bucket       = "example-terraform-state-bucket"
-key          = "vllm-eks-serving-stack/main/terraform.tfstate"
-region       = "eu-west-2"
-encrypt      = true
-use_lockfile = true
