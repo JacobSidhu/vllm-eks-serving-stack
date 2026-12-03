@@ -92,22 +92,21 @@ data "aws_iam_policy_document" "cluster_runner_trust" {
 // -----------------------------------------------------------------------------
 // Terraform state
 // -----------------------------------------------------------------------------
-// only the state file and its lock file, and listing only under our prefix.
-// other attached policies could still give more
+// read/write only the state file and its lock file. other attached policies
+// could still give more
 
 data "aws_iam_policy_document" "s3" {
+  // listing the whole bucket, no s3:prefix condition. terraform HEADs the state
+  // file first, and when it doesn't exist yet S3 answers 404 only if the caller
+  // has ListBucket - otherwise 403 and init fails. a HEAD carries no s3:prefix,
+  // so the old prefix condition never matched (see TROUBLESHOOTING.md).
+  // cost: the role can see object names across the whole bucket, not contents.
+  // a dedicated state bucket for this project would remove that
   statement {
     sid       = "StateBucketList"
     effect    = "Allow"
     actions   = ["s3:ListBucket"]
     resources = ["arn:aws:s3:::${var.bucket_name}"]
-
-    // ListBucket is bucket-level, so limit it to our folder by prefix
-    condition {
-      test     = "StringLike"
-      variable = "s3:prefix"
-      values   = ["${dirname(local.project.cluster_state_key)}/*"]
-    }
   }
 
   statement {
