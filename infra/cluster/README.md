@@ -1,0 +1,147 @@
+# Cluster
+
+The stack that builds the actual infrastructure: network, EKS, node groups and
+everything on top. It runs from GitHub Actions ([cd.yml](../../.github/workflows/cd.yml))
+as the cluster runner role that [bootstrap](../bootstrap/README.md) creates.
+
+Early days. Right now it has the address plan, **the VPC and its four subnets**.
+Nothing here has been applied to AWS yet.
+
+## What's in it so far
+
+| Piece | Where | State |
+| --- | --- | --- |
+| Provider, S3 backend, account guard | `terraform.tf` | done |
+| Address plan, AZs, ports | `locals.tf` | done |
+| VPC | `vpc.tf` | written, not applied |
+| Subnets (2 public, 2 private) | `vpc.tf` | written, not applied |
+| Internet gateway, NAT, route tables | `vpc.tf` | next |
+| Security groups | | planned |
+| EKS cluster, CPU and GPU node groups | | planned |
+
+## Network plan
+
+Everything is cut from one `/16`, so subnets can't overlap and there's room to
+grow. Values live in `locals.tf`.
+
+| | Value |
+| --- | --- |
+| Region | `eu-west-2` |
+| VPC CIDR | `10.0.0.0/16` |
+| AZs | the first 2 available in the region (looked up, not hardcoded) |
+| Subnet size | `/20` (4,096 addresses, 4,091 usable) |
+
+`cidrsubnet(vpc_cidr, 4, index)` turns the `/16` into sixteen `/20` blocks.
+Public subnets take index 0-1 and private take 8-9, so the gap leaves space
+for more of either later.
+
+| Subnet | Index | CIDR (if the AZs are a, b) |
+| --- | --- | --- |
+| public, AZ 1 | 0 | `10.0.0.0/20` |
+| public, AZ 2 | 1 | `10.0.16.0/20` |
+| private, AZ 1 | 8 | `10.0.128.0/20` |
+| private, AZ 2 | 9 | `10.0.144.0/20` |
+
+Private subnets are big on purpose: with the VPC CNI every pod gets a VPC IP.
+
+### Why four subnets
+
+- EKS needs the cluster's subnets in **at least two AZs**, so two is the floor.
+- Each AZ gets a **public** subnet (internet-facing load balancer, NAT gateway)
+  and a **private** one (all nodes and pods). Nodes never get public IPs.
+- Three AZs (six subnets) would ride out an AZ outage with more headroom and
+  give the GPU node group more places to find capacity, at the cost of another
+  NAT gateway. Moving to three is a one-number change in `locals.tf`
+  (`slice(..., 0, 2)`) and the CIDR indexes still don't overlap. Not done yet:
+  check which eu-west-2 AZs actually offer the chosen GPU instance type first.
+
+### The subnets
+
+`aws_subnet.public` and `aws_subnet.private` in `vpc.tf`, one per AZ via
+`for_each` over `local.network.public_subnets` / `private_subnets`. Those are
+maps keyed by AZ name (`{ az, cidr }`), so resource addresses look like
+`aws_subnet.private["eu-west-2a"]` and stay put if an AZ is added later.
+
+- tagged `Name = vllm-eks-serving-stack-public-<az>` / `-private-<az>`
+- public subnets set `map_public_ip_on_launch = true`. Nothing is meant to
+  launch instances there (nodes go private; NAT and load balancers bring their
+  own addresses), so this may be dropped later
+- no route tables yet, so for now they're only address ranges: the public ones
+  aren't actually public until the internet gateway and routes exist
+- not yet tagged with `kubernetes.io/role/elb` / `internal-elb`, which the AWS
+  Load Balancer Controller uses to pick subnets. That comes with the cluster
+
+### The VPC
+
+`aws_vpc.main` in `vpc.tf`:
+
+- CIDR from `local.network.vpc_cidr`
+- `enable_dns_support` and `enable_dns_hostnames` on. EKS nodes need both to
+  resolve the cluster endpoint, and private VPC endpoints need hostnames
+- tagged `Name = vllm-eks-serving-stack-vpc`, plus `Project` from the
+  provider's `default_tags`
+
+On its own the VPC can't reach anything. It needs the gateways and routes
+above before a cluster can go in.
+
+Trivy flags it with **AWS-0178 (medium): no VPC flow logs**. That's true and
+not suppressed. Flow logs need a log group and an IAM role for delivery, so
+they'll come with the rest of the network, and the runner's policies may need
+`ec2:CreateFlowLogs` added then.
+
+## Ports
+
+Named in `locals.tf` so security groups can refer to `local.ports.vllm`
+instead of a bare number.
+
+| Name | Port |
+| --- | --- |
+| https | 443 |
+| vllm | 8000 |
+| router | 8080 |
+| prometheus | 9090 |
+| grafana | 3000 |
+
+## Inputs
+
+| Variable | What | In CI comes from |
+| --- | --- | --- |
+| `account_id` | account the provider is allowed to touch (`allowed_account_ids`) | secret `AWS_ACCOUNT_ID` |
+| `admin_cidr` | my public IP as `/32`, for the EKS API and Grafana. Not used by any resource yet | variable `ADMIN_CIDR` |
+
+Bootstrap writes both into the `vllm-eks-serving-stack-cluster` GitHub
+environment, along with the role ARN and state location.
+
+## State
+
+S3 backend with a native lock file (`use_lockfile`). In CI the bucket and key
+come from the `TF_STATE_BUCKET` and `TF_STATE_KEY` environment variables, and
+the runner role can only read and write that one state file and its lock.
+
+For a local backend-free check, copy `backend.hcl.example` to `backend.hcl`
+and `terraform.tfvars.example` to `terraform.tfvars`. Both real files are
+gitignored.
+
+## Checks without touching AWS
+
+```bash
+cd infra/cluster
+terraform fmt -check
+terraform init -backend=false -lockfile=readonly
+terraform validate
+```
+
+The same checks run in CI on every push.
+
+## Files
+
+| File | What |
+| --- | --- |
+| `terraform.tf` | Terraform and AWS provider versions, S3 backend, account guard, default tags |
+| `locals.tf` | region, name, address plan, AZ lookup, subnet maps, ports |
+| `variables.tf` | `account_id`, `admin_cidr` |
+| `vpc.tf` | the VPC and its subnets (gateways and routing to come) |
+| `backend.hcl.example` | backend settings template |
+| `terraform.tfvars.example` | input values template |
+| `.terraform.lock.hcl` | provider checksums for Linux, Windows and macOS |
+| `cluster.sh` | empty, placeholder for a local run script |

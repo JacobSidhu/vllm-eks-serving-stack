@@ -2,13 +2,14 @@
 
 This repository is the start of a Terraform-managed EKS serving stack for vLLM.
 The code checked in today covers **bootstrap IAM**: the role used to run the
-cluster stack and the policies attached to it. The VPC, cluster, model serving,
-monitoring and load tests described in the project name are planned work.
-`infra/cluster/terraform.tf` currently contains only the provider/backend scaffold.
+cluster stack and the policies attached to it. The cluster stack has its address
+plan, a VPC and its subnets, not yet applied. Gateways and routing, the EKS
+cluster, model serving, monitoring and load tests are planned work.
 
 ## Start here
 
 - [Bootstrap setup](infra/bootstrap/README.md) explains the inputs, AWS login and state setup.
+- [Cluster stack](infra/cluster/README.md) describes the network plan and what is built so far.
 - [Security notes](SECURITY.md) explain the permission restrictions, scan results and remaining risks.
 - [Troubleshooting log](TROUBLESHOOTING.md) records problems encountered during setup.
 - [Contributor and agent guidance](AGENTS.md) describes the checks expected before committing.
