@@ -27,3 +27,13 @@ variable "github_repo" {
   description = "GitHub repository name only (without the owner) allowed to assume the cluster runner role."
   type        = string
 }
+
+variable "admin_cidr" {
+  description = "Public IP as /32 the cluster stack allows to reach the EKS API and Grafana. Passed to CI as a GitHub variable."
+  type        = string
+
+  validation {
+    condition     = can(cidrhost(var.admin_cidr, 0))
+    error_message = "Supply a CIDR block, e.g. 203.0.113.10/32."
+  }
+}
