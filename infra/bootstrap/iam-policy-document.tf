@@ -164,6 +164,37 @@ data "aws_iam_policy_document" "network" {
     }
   }
 
+  // creates that go *into* an existing resource are also authorized against
+  // that parent, and the parent row only supports aws:ResourceTag, never
+  // aws:RequestTag (AWS service authorization reference, checked 2026-12-03):
+  //   CreateSubnet     -> vpc* (required)
+  //   CreateRouteTable -> vpc* (required)
+  //   CreateNatGateway -> subnet, vpc, elastic-ip (checked when involved)
+  // so NetworkCreateTagged above covers the new resource and this covers the
+  // parent. without it CreateSubnet fails with 403 on the vpc ARN.
+  // the parent only has to carry the Project tag - same "this project, not
+  // this role" caveat as everywhere else
+  statement {
+    sid    = "NetworkCreateInTaggedParent"
+    effect = "Allow"
+    actions = [
+      "ec2:CreateSubnet",
+      "ec2:CreateRouteTable",
+      "ec2:CreateNatGateway",
+    ]
+    resources = [
+      "${local.ec2_arn}:vpc/*",
+      "${local.ec2_arn}:subnet/*",
+      "${local.ec2_arn}:elastic-ip/*",
+    ]
+
+    condition {
+      test     = "StringEquals"
+      variable = "aws:ResourceTag/${local.tag_key}"
+      values   = [local.tag_value]
+    }
+  }
+
   statement {
     sid    = "NetworkChangeOwned"
     effect = "Allow"
