@@ -105,7 +105,7 @@ data "aws_iam_policy_document" "s3" {
     condition {
       test     = "StringLike"
       variable = "s3:prefix"
-      values   = ["projects/${local.project.name}/terraform/state/main/*"]
+      values   = ["${dirname(local.project.cluster_state_key)}/*"]
     }
   }
 
@@ -114,7 +114,7 @@ data "aws_iam_policy_document" "s3" {
     effect  = "Allow"
     actions = ["s3:GetObject", "s3:PutObject"]
     resources = [
-      "arn:aws:s3:::${var.bucket_name}/projects/${local.project.name}/terraform/state/main/terraform.tfstate",
+      "arn:aws:s3:::${var.bucket_name}/${local.project.cluster_state_key}",
     ]
   }
   // unlocking deletes the lock file. it never needs to delete the state
@@ -123,7 +123,7 @@ data "aws_iam_policy_document" "s3" {
     effect  = "Allow"
     actions = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
     resources = [
-      "arn:aws:s3:::${var.bucket_name}/projects/${local.project.name}/terraform/state/main/terraform.tfstate.tflock"
+      "arn:aws:s3:::${var.bucket_name}/${local.project.cluster_state_key}.tflock"
     ]
   }
 }
