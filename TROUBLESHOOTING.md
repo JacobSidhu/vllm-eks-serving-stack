@@ -333,3 +333,42 @@ I didn't use `-lock=false`.
 ### How to check
 
 `./infra/bootstrap/bootstrap.sh plan` gets past `Acquiring state lock`.
+
+## CD init failed with 403 on the cluster state file
+
+- **Date:** 2026-12-03
+- **Stack:** `infra/bootstrap`, `.github/workflows/cd.yml`
+- **Status:** fix written, **not verified yet**. Needs a bootstrap apply and a CD run.
+
+### What happened
+
+After the OIDC fix, CD assumed the role but `terraform init` failed:
+
+```text
+Error refreshing state: Unable to access object ".../state/main/terraform.tfstate"
+operation error S3: HeadObject, https response error StatusCode: 403 ... Forbidden
+```
+
+### Why it happened
+
+The cluster state file didn't exist yet (first run). AWS's HeadObject docs say
+that for a missing object S3 returns 404 if the caller has `s3:ListBucket`, and
+403 if not. The role's `s3:ListBucket` had an `s3:prefix` condition, and a HEAD
+request carries no prefix, so the condition didn't match and S3 answered 403.
+Terraform treats 404 as "no state yet" but stops on 403.
+
+### What I changed
+
+Removed the prefix condition from `StateBucketList` in
+`iam-policy-document.tf`, as Terraform's S3 backend docs list `s3:ListBucket`
+on the bucket. Get/Put stay limited to the state and lock files. The role can
+now see object names across the shared bucket; that's recorded in SECURITY.md.
+
+### How to check
+
+```bash
+./infra/bootstrap/bootstrap.sh apply
+```
+
+Then run the CD workflow with `plan`. `terraform init` should finish and the
+plan should run.
