@@ -4,7 +4,8 @@ The stack that builds the actual infrastructure: network, EKS, node groups and
 everything on top. It runs from GitHub Actions ([cd.yml](../../.github/workflows/cd.yml))
 as the cluster runner role that [bootstrap](../bootstrap/README.md) creates.
 
-Early days. Right now it has the address plan, **the VPC and its four subnets**.
+Early days. Right now it has the address plan, **the VPC, its four subnets,
+an internet gateway and public routing**.
 Nothing here has been applied to AWS yet.
 
 ## What's in it so far
@@ -15,7 +16,8 @@ Nothing here has been applied to AWS yet.
 | Address plan, AZs, ports | `locals.tf` | done |
 | VPC | `vpc.tf` | written, not applied |
 | Subnets (2 public, 2 private) | `vpc.tf` | written, not applied |
-| Internet gateway, NAT, route tables | `vpc.tf` | next |
+| Internet gateway, public route table | `vpc.tf` | written, not applied |
+| NAT gateway, private route tables | `vpc.tf` | next |
 | Security groups | | planned |
 | EKS cluster, CPU and GPU node groups | | planned |
 
@@ -66,8 +68,9 @@ maps keyed by AZ name (`{ az, cidr }`), so resource addresses look like
 - public subnets set `map_public_ip_on_launch = true`. Nothing is meant to
   launch instances there (nodes go private; NAT and load balancers bring their
   own addresses), so this may be dropped later
-- no route tables yet, so for now they're only address ranges: the public ones
-  aren't actually public until the internet gateway and routes exist
+- public subnets are associated with the public route table (below). private
+  subnets have no route table of their own yet, so they fall back to the VPC's
+  main route table: local traffic only, no way out until NAT is added
 - not yet tagged with `kubernetes.io/role/elb` / `internal-elb`, which the AWS
   Load Balancer Controller uses to pick subnets. That comes with the cluster
 
@@ -81,8 +84,22 @@ maps keyed by AZ name (`{ az, cidr }`), so resource addresses look like
 - tagged `Name = vllm-eks-serving-stack-vpc`, plus `Project` from the
   provider's `default_tags`
 
-On its own the VPC can't reach anything. It needs the gateways and routes
-above before a cluster can go in.
+### Internet gateway and public routing
+
+- `aws_internet_gateway.main`, attached to the VPC, tagged
+  `Name = vllm-eks-serving-stack-igw`
+- `aws_route_table.public`: one table shared by both public subnets, with a
+  default route `0.0.0.0/0` to the internet gateway. Has no `Name` tag yet,
+  only `Project` from `default_tags`
+- `aws_route_table_association.public`: `for_each` over `aws_subnet.public`,
+  so one association per public subnet, keyed by AZ like the subnets
+
+One public table is enough because every public subnet routes the same way.
+Private subnets will each get their own table later, so each AZ can route
+through its own NAT gateway.
+
+Still missing before a cluster can go in: NAT gateway(s), private route
+tables, and the load balancer subnet tags.
 
 Trivy flags it with **AWS-0178 (medium): no VPC flow logs**. That's true and
 not suppressed. Flow logs need a log group and an IAM role for delivery, so
@@ -140,7 +157,7 @@ The same checks run in CI on every push.
 | `terraform.tf` | Terraform and AWS provider versions, S3 backend, account guard, default tags |
 | `locals.tf` | region, name, address plan, AZ lookup, subnet maps, ports |
 | `variables.tf` | `account_id`, `admin_cidr` |
-| `vpc.tf` | the VPC and its subnets (gateways and routing to come) |
+| `vpc.tf` | VPC, subnets, internet gateway, public route table (NAT and private routing to come) |
 | `backend.hcl.example` | backend settings template |
 | `terraform.tfvars.example` | input values template |
 | `.terraform.lock.hcl` | provider checksums for Linux, Windows and macOS |
