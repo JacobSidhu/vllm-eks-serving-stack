@@ -29,6 +29,12 @@ locals {
     }
   }
 
+  // the state bucket and key aren't here on purpose: they come from
+  // backend.hcl locally and TF_STATE_BUCKET / TF_STATE_KEY in CI
+  project = {
+    ecr_repo_name = "vllm-eks-serving-stack"
+  }
+
   // named once so there's no bare 8000 scattered around
   ports = {
     https      = 443
