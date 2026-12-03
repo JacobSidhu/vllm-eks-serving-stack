@@ -15,3 +15,29 @@ resource "aws_vpc" "main" {
     Name = "${local.name}-vpc"
   }
 }
+
+// Subnets are created in locals.tf, so we can use a for_each to create them all
+resource "aws_subnet" "public" {
+  for_each = local.network.public_subnets
+
+  vpc_id                  = aws_vpc.main.id
+  cidr_block              = each.value.cidr
+  availability_zone       = each.value.az
+  map_public_ip_on_launch = true
+
+  tags = {
+    Name = "${local.name}-public-${each.key}"
+  }
+}
+
+resource "aws_subnet" "private" {
+  for_each = local.network.private_subnets
+
+  vpc_id            = aws_vpc.main.id
+  cidr_block        = each.value.cidr
+  availability_zone = each.value.az
+
+  tags = {
+    Name = "${local.name}-private-${each.key}"
+  }
+}
