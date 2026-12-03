@@ -19,13 +19,34 @@ resource "github_repository_environment_deployment_policy" "cluster_main" {
   branch_pattern = local.github.branch
 }
 
-// role ARN for workflows: vars.AWS_ROLE_ARN in jobs with environment: cluster.
-// a variable, not a secret - it's useless without passing the trust policy
-resource "github_actions_environment_variable" "aws_role_arn" {
+// everything the cluster CD workflow reads, as vars.<NAME> in jobs running in
+// the environment above. none of these are secret: the role ARN is useless
+// without passing the trust policy, and the rest are names and settings
+locals {
+  github_variables = {
+    AWS_ROLE_ARN    = aws_iam_role.cluster_runner.arn
+    TF_STATE_BUCKET = local.project.cluster_state_bucket_name
+    TF_STATE_KEY    = local.project.cluster_state_key
+    ADMIN_CIDR      = var.admin_cidr
+  }
+}
+
+resource "github_actions_environment_variable" "cluster" {
+  for_each = local.github_variables
+
   repository    = var.github_repo
   environment   = github_repository_environment.cluster.environment
-  variable_name = "AWS_ROLE_ARN"
-  value         = aws_iam_role.cluster_runner.arn
+  variable_name = each.key
+  value         = each.value
+}
+
+// secrets.AWS_ACCOUNT_ID - kept out of logs. note: terraform still stores the
+// value in bootstrap state, so the state bucket has to stay private
+resource "github_actions_environment_secret" "aws_account_id" {
+  repository  = var.github_repo
+  environment = github_repository_environment.cluster.environment
+  secret_name = "AWS_ACCOUNT_ID"
+  value       = var.account_id
 }
 
 output "cluster_runner_role_arn" {
