@@ -372,3 +372,55 @@ now see object names across the shared bucket; that's recorded in SECURITY.md.
 
 Then run the CD workflow with `plan`. `terraform init` should finish and the
 plan should run.
+
+## CD apply failed with 403 on ec2:CreateSubnet
+
+- **Date:** 2026-12-03
+- **Stack:** `infra/bootstrap`, `infra/cluster`
+- **Status:** fix written, **not verified yet**. Needs a bootstrap apply and a CD run.
+
+### What happened
+
+The VPC was created, then the subnets failed:
+
+```text
+Error: creating EC2 Subnet: ... StatusCode: 403 ... UnauthorizedOperation:
+... assumed-role/vllm-eks-serving-stack-cluster-runner/GitHubActions is not
+authorized to perform: ec2:CreateSubnet on resource:
+arn:aws:ec2:eu-west-2:<account>:vpc/vpc-... because no identity-based policy
+allows the ec2:CreateSubnet action.
+```
+
+The denied resource is the **VPC**, not the new subnet.
+
+### Why it happened
+
+`CreateSubnet` is authorized against two resources: the new `subnet` and the
+existing `vpc` (both required). In AWS's service authorization reference,
+`aws:RequestTag/${TagKey}` is only listed on the subnet row; the vpc row only
+supports `aws:ResourceTag/${TagKey}`. The only statement allowing
+`CreateSubnet` was `NetworkCreateTagged`, which requires
+`aws:RequestTag/Project`. That key is absent when the VPC is evaluated, so
+`StringEquals` fails and nothing allows the VPC side. `CreateRouteTable` (vpc)
+and `CreateNatGateway` (subnet, vpc, elastic-ip) have the same shape and would
+have failed next.
+
+### What I changed
+
+Added `NetworkCreateInTaggedParent` to the `network` policy document in
+`iam-policy-document.tf`: `CreateSubnet`, `CreateRouteTable` and
+`CreateNatGateway` on `vpc/*`, `subnet/*` and `elastic-ip/*` in this
+account/region, only when the parent already has `Project =
+vllm-eks-serving-stack`. The new resource is still covered by the request-tag
+statement. The VPC gets its Project tag from the cluster stack's
+`default_tags`. SECURITY.md records the scope.
+
+### How to check
+
+```bash
+./infra/bootstrap/bootstrap.sh apply
+```
+
+Then re-run the CD workflow. The subnets should be created. If a later 403
+names a different parent resource, check that action's rows in the
+authorization reference before widening anything.
