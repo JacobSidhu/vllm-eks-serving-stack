@@ -2,6 +2,24 @@
 // running in this environment, and the environment only runs on main, so a
 // branch or PR can't assume the runner role.
 
+// my repo has github's immutable OIDC subject turned on, so tokens say
+// repo:<owner>@<owner id>/<repo>@<repo id>:environment:<env> instead of the
+// plain names. numeric ids don't come back if the repo or account is deleted
+// and someone re-creates the same name, so that lookalike can't match.
+// assumes the owner is a user account - an org would need github_organization.
+// if immutable subjects get turned off in repo settings, this stops matching
+data "github_user" "owner" {
+  username = var.github_owner
+}
+
+data "github_repository" "this" {
+  full_name = "${var.github_owner}/${var.github_repo}"
+}
+
+locals {
+  github_oidc_subject = "repo:${var.github_owner}@${data.github_user.owner.id}/${var.github_repo}@${data.github_repository.this.repo_id}:environment:${local.github.environment}"
+}
+
 resource "github_repository_environment" "cluster" {
   repository  = var.github_repo
   environment = local.github.environment
