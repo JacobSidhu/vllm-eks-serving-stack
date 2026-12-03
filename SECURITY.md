@@ -70,6 +70,25 @@ and `eks.amazonaws.com` / `ec2.amazonaws.com` through `iam:PassedToService`.
 The permission is needed for cluster and node roles, so it remains visible rather
 than being suppressed. It does not resolve the IAM creation risk above.
 
+### Medium: EKS API endpoint is reachable from the internet (one address)
+
+`infra/cluster/eks.tf` keeps the public Kubernetes API endpoint on, limited by
+`public_access_cidrs` to `admin_cidr`. `variables.tf` rejects anything that is
+not a single `/32`. The private endpoint is also on, for nodes. Trivy reports
+`AWS-0040` (public endpoint enabled) and `AWS-0041` (public CIDR allowed) for
+any public endpoint, however narrow, so both are accepted with inline
+`#trivy:ignore` comments next to the attributes, not a global ignore file.
+
+Why accepted: kubectl from one admin machine needs it until there is a VPN,
+bastion or in-VPC runner. Requests still need IAM authentication and an EKS
+access entry. Limits: a shared or dynamic public IP widens who sits behind that
+`/32`; GitHub-hosted runners are not in the range, so CI cannot reach the
+Kubernetes API. Remove both ignores when the public endpoint is turned off.
+
+`AWS-0039` (Secrets not envelope-encrypted with a customer KMS key) is **open,
+not accepted**: it still fails the high/critical gate until a KMS key is added
+or the decision to accept it is recorded here.
+
 ### Deployment compatibility is not proven yet
 
 The repository does not contain a working EKS module. `ec2:RunInstances` is absent;

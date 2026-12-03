@@ -3,9 +3,9 @@
 This repository is the start of a Terraform-managed EKS serving stack for vLLM.
 The code checked in today covers **bootstrap IAM**: the role used to run the
 cluster stack and the policies attached to it. The cluster stack has its address
-plan, a VPC, subnets, an internet gateway and public routing, not yet applied.
-NAT and private routing, the EKS cluster, model serving, monitoring and load
-tests are planned work.
+plan, a VPC, subnets, an internet gateway, public routing, an ECR repository
+and the EKS control plane, none applied yet. NAT and private routing, node
+groups, model serving, monitoring and load tests are planned work.
 
 ## Start here
 

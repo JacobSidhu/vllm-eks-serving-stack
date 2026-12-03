@@ -5,7 +5,8 @@ everything on top. It runs from GitHub Actions ([cd.yml](../../.github/workflows
 as the cluster runner role that [bootstrap](../bootstrap/README.md) creates.
 
 Early days. Right now it has the address plan, **the VPC, its four subnets,
-an internet gateway and public routing**.
+an internet gateway, public routing, an ECR repository and the EKS control
+plane with its IAM role** (no node groups).
 Nothing here has been applied to AWS yet.
 
 ## What's in it so far
@@ -20,7 +21,9 @@ Nothing here has been applied to AWS yet.
 | NAT gateway, private route tables | `vpc.tf` | next |
 | ECR repository for the gateway image | `ecr.tf` | written, not applied |
 | Security groups | | planned |
-| EKS cluster, CPU and GPU node groups | | planned |
+| EKS cluster role (`AmazonEKSClusterPolicy`) | `iam.tf` | written, not applied |
+| EKS control plane + log group | `eks.tf` | written, not applied |
+| CPU and GPU node groups | | planned |
 
 ## Network plan
 
@@ -130,6 +133,34 @@ repositories starting with that name.
 The state bucket and key are deliberately not in `locals.tf`: they come from
 `backend.hcl` locally and `TF_STATE_BUCKET` / `TF_STATE_KEY` in CI.
 
+## EKS control plane
+
+`aws_eks_cluster.this` in `eks.tf`, named exactly `vllm-eks-serving-stack`
+(the runner's EKS policy only matches that name). No node groups yet, and
+private subnets have no NAT, so nodes couldn't pull images yet anyway.
+
+- **Cluster role** (`iam.tf`): `vllm-eks-serving-stack-cluster`, trusted only
+  by `eks.amazonaws.com` (`sts:AssumeRole`, `sts:TagSession`), with
+  `AmazonEKSClusterPolicy`. Attached with `aws_iam_role_policy_attachment`:
+  the exclusive `aws_iam_policy_attachment` would detach that AWS-managed
+  policy from every other role in the account
+- **Subnets**: all four, public and private
+- **Endpoint**: private access on (nodes). Public access on, but only from
+  `admin_cidr`, which must be a single `/32`. Trivy AWS-0040 and AWS-0041 are
+  accepted inline in `eks.tf` and explained in [SECURITY.md](../../SECURITY.md).
+  GitHub-hosted runners can't reach the Kubernetes API
+- **Logs**: all five control-plane log types, into
+  `/aws/eks/vllm-eks-serving-stack/cluster`, which terraform creates first with
+  7-day retention so EKS doesn't make a never-expiring one. Trivy AWS-0017
+  (low, log group not KMS-encrypted) not addressed
+- **Secrets encryption**: not set. Trivy **AWS-0039 (high)** is still open and
+  fails CI until a KMS key is added or the finding is accepted
+- **Access**: `access_config` isn't set, so the provider/EKS defaults decide the
+  auth mode and whether the creating role (the runner) becomes cluster admin.
+  Set it explicitly before relying on it
+- depends on the role's policy attachment and the log group, so destroy
+  removes the cluster before either
+
 ## Ports
 
 Named in `locals.tf` so security groups can refer to `local.ports.vllm`
@@ -148,7 +179,7 @@ instead of a bare number.
 | Variable | What | In CI comes from |
 | --- | --- | --- |
 | `account_id` | account the provider is allowed to touch (`allowed_account_ids`) | secret `AWS_ACCOUNT_ID` |
-| `admin_cidr` | my public IP as `/32`, for the EKS API and Grafana. Not used by any resource yet | variable `ADMIN_CIDR` |
+| `admin_cidr` | my public IP as `/32` (validated), for the EKS public endpoint and later Grafana | variable `ADMIN_CIDR` |
 
 Bootstrap writes both into the `vllm-eks-serving-stack-cluster` GitHub
 environment, along with the role ARN and state location.
@@ -183,6 +214,8 @@ The same checks run in CI on every push.
 | `variables.tf` | `account_id`, `admin_cidr` |
 | `vpc.tf` | VPC, subnets, internet gateway, public route table (NAT and private routing to come) |
 | `ecr.tf` | ECR repository for the gateway image |
+| `iam.tf` | EKS cluster IAM role and its policy attachment |
+| `eks.tf` | EKS control plane and its log group |
 | `backend.hcl.example` | backend settings template |
 | `terraform.tfvars.example` | input values template |
 | `.terraform.lock.hcl` | provider checksums for Linux, Windows and macOS |
