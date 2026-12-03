@@ -15,7 +15,9 @@ Two things can assume the role:
 - my IAM user (`bootstrap_runner`), as a backup way in if CI breaks
 - GitHub Actions jobs that run in the `vllm-eks-serving-stack-cluster` environment, through OIDC, so no
   stored keys. Jobs on other branches or PRs get a different OIDC subject and
-  can't match the trust policy
+  can't match the trust policy. My repo uses GitHub's immutable subject format
+  (`repo:<owner>@<owner id>/<repo>@<repo id>:environment:...`), so bootstrap
+  looks the ids up through the GitHub provider
 
 It doesn't create the state bucket, my IAM user, GitHub's OIDC provider, or any
 VPC/EKS resources. Those either already exist or belong to the cluster stack.
