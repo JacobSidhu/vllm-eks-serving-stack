@@ -18,6 +18,7 @@ Nothing here has been applied to AWS yet.
 | Subnets (2 public, 2 private) | `vpc.tf` | written, not applied |
 | Internet gateway, public route table | `vpc.tf` | written, not applied |
 | NAT gateway, private route tables | `vpc.tf` | next |
+| ECR repository for the gateway image | `ecr.tf` | written, not applied |
 | Security groups | | planned |
 | EKS cluster, CPU and GPU node groups | | planned |
 
@@ -106,6 +107,29 @@ not suppressed. Flow logs need a log group and an IAM role for delivery, so
 they'll come with the rest of the network, and the runner's policies may need
 `ec2:CreateFlowLogs` added then.
 
+## ECR
+
+`aws_ecr_repository.this` in `ecr.tf`, named `local.project.ecr_repo_name`
+(`vllm-eks-serving-stack`). The runner's ECR policy in bootstrap only matches
+repositories starting with that name.
+
+- `image_tag_mutability = "IMMUTABLE"`: a pushed tag can't be overwritten, so
+  builds need a fresh tag (e.g. the git SHA). Fixes Trivy **AWS-0031 (high)**
+- `scan_on_push = true`: ECR basic scanning on every push. Results are only
+  shown in ECR, nothing blocks a deploy on them yet. Fixes Trivy
+  **AWS-0030 (high)**
+- encrypted with ECR's default AES256, not a KMS key. Trivy reports
+  **AWS-0033 (low)**; accepted for now because a KMS key would mean more KMS
+  permissions on the runner. Not suppressed
+- no `force_delete`: destroying the cluster stack fails while the repo still
+  holds images. Intentional for now, since the images should outlive a routine
+  destroy. Whether the repo belongs in bootstrap instead is still open
+- changing tag mutability later would need `ecr:PutImageTagMutability`, which
+  the runner doesn't have; it's only set at create time
+
+The state bucket and key are deliberately not in `locals.tf`: they come from
+`backend.hcl` locally and `TF_STATE_BUCKET` / `TF_STATE_KEY` in CI.
+
 ## Ports
 
 Named in `locals.tf` so security groups can refer to `local.ports.vllm`
@@ -155,9 +179,10 @@ The same checks run in CI on every push.
 | File | What |
 | --- | --- |
 | `terraform.tf` | Terraform and AWS provider versions, S3 backend, account guard, default tags |
-| `locals.tf` | region, name, address plan, AZ lookup, subnet maps, ports |
+| `locals.tf` | region, name, address plan, AZ lookup, subnet maps, ECR repo name, ports |
 | `variables.tf` | `account_id`, `admin_cidr` |
 | `vpc.tf` | VPC, subnets, internet gateway, public route table (NAT and private routing to come) |
+| `ecr.tf` | ECR repository for the gateway image |
 | `backend.hcl.example` | backend settings template |
 | `terraform.tfvars.example` | input values template |
 | `.terraform.lock.hcl` | provider checksums for Linux, Windows and macOS |
