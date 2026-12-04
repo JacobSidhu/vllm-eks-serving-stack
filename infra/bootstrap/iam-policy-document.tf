@@ -1,4 +1,5 @@
-// policy documents for the cluster runner role. created + attached in iam-policies.tf
+// policy documents for the cluster runner role (and, at the bottom, the human
+// EKS admin user/role). created + attached in iam-policies.tf
 //
 // how it's scoped:
 //   - names/ARNs use local.project.name wherever the service allows it
@@ -741,5 +742,57 @@ data "aws_iam_policy_document" "ecr" {
       "ecr:ListTagsForResource",
     ]
     resources = ["${local.ecr_arn}:repository/${local.project.name}*"]
+  }
+}
+
+
+// -----------------------------------------------------------------------------
+// EKS cluster admin (human), not the runner
+// -----------------------------------------------------------------------------
+// three documents: the role's trust, the user's permission to assume it, and
+// the role's own (tiny) AWS permissions. Kubernetes permissions come from the
+// EKS access entry in the cluster stack, not from anything here
+
+// who can assume the admin role: only the eks-cluster-admin user, only with
+// MFA. aws:MultiFactorAuthPresent is absent (not false) for long-term keys
+// without MFA, so Bool "true" denies those too
+data "aws_iam_policy_document" "eks_cluster_admin_trust" {
+  statement {
+    sid     = "AdminUserWithMfa"
+    effect  = "Allow"
+    actions = ["sts:AssumeRole"]
+
+    principals {
+      type        = "AWS"
+      identifiers = [aws_iam_user.eks_cluster_admin.arn]
+    }
+
+    condition {
+      test     = "Bool"
+      variable = "aws:MultiFactorAuthPresent"
+      values   = ["true"]
+    }
+  }
+}
+
+// what the user can do: assume that one role, nothing else
+data "aws_iam_policy_document" "eks_cluster_admin_assume" {
+  statement {
+    sid       = "AssumeAdminRoleOnly"
+    effect    = "Allow"
+    actions   = ["sts:AssumeRole"]
+    resources = [aws_iam_role.eks_cluster_admin_role.arn]
+  }
+}
+
+// what the role can do in AWS: read the cluster's endpoint and CA, which is
+// all `aws eks update-kubeconfig` needs. `aws eks get-token` needs no IAM
+// permission (it presigns sts:GetCallerIdentity)
+data "aws_iam_policy_document" "eks_cluster_admin_describe" {
+  statement {
+    sid       = "DescribeOwnCluster"
+    effect    = "Allow"
+    actions   = ["eks:DescribeCluster"]
+    resources = ["${local.eks_arn}:cluster/${local.project.name}"]
   }
 }

@@ -27,6 +27,21 @@ locals {
 
   }
 
+  // the human way into the Kubernetes API: an IAM user that can only assume
+  // one role, and that role gets cluster-admin through an EKS access entry
+  // (created by the cluster stack). names start with the project prefix, so
+  // they fall inside the runner's role/policy scope - see SECURITY.md
+  eks_cluster_admin = {
+    name                 = "${local.project.name}-eks-cluster-admin"
+    role_name            = "${local.project.name}-eks-cluster-admin-role"
+    description          = "Human admin access to the EKS cluster API, assumed by the eks-cluster-admin user with MFA"
+    max_session_duration = 3600
+    tags = {
+      Project = local.project.name
+      purpose = "eks-cluster-admin"
+    }
+  }
+
   // github environment that's allowed to assume the runner role.
   // used by both the trust policy and github.tf so they can't drift apart
   github = {

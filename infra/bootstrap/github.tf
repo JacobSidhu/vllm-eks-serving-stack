@@ -38,14 +38,18 @@ resource "github_repository_environment_deployment_policy" "cluster_main" {
 }
 
 // everything the cluster CD workflow reads, as vars.<NAME> in jobs running in
-// the environment above. none of these are secret: the role ARN is useless
-// without passing the trust policy, and the rest are names and settings
+// the environment above. none of these are secret: role ARNs are useless
+// without passing their trust policies, and the rest are names and settings.
+// EKS_ADMIN_ROLE_ARN is for the cluster stack's access entry; AWS_REGION so
+// the workflow doesn't hardcode eu-west-2 (cd.yml doesn't read either yet)
 locals {
   github_variables = {
-    AWS_ROLE_ARN    = aws_iam_role.cluster_runner.arn
-    TF_STATE_BUCKET = local.project.cluster_state_bucket_name
-    TF_STATE_KEY    = local.project.cluster_state_key
-    ADMIN_CIDR      = var.admin_cidr
+    AWS_ROLE_ARN       = aws_iam_role.cluster_runner.arn
+    TF_STATE_BUCKET    = local.project.cluster_state_bucket_name
+    TF_STATE_KEY       = local.project.cluster_state_key
+    ADMIN_CIDR         = var.admin_cidr
+    EKS_ADMIN_ROLE_ARN = aws_iam_role.eks_cluster_admin_role.arn
+    AWS_REGION         = local.aws.region
   }
 }
 
@@ -67,6 +71,12 @@ resource "github_actions_environment_secret" "aws_account_id" {
   value       = var.account_id
 }
 
+
+
 output "cluster_runner_role_arn" {
   value = aws_iam_role.cluster_runner.arn
+}
+
+output "eks_cluster_admin_role_arn" {
+  value = aws_iam_role.eks_cluster_admin_role.arn
 }
