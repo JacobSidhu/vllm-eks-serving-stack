@@ -111,15 +111,15 @@ Look through the IAM changes in every plan before applying.
 | `varriabes.tf` | inputs (filename typo kept from the original setup) |
 | `iam-roles.tf` | GitHub OIDC provider lookup, the runner role, the EKS admin user and role |
 | `iam-policy-document.tf` | trust policies and all the permission documents (runner, then EKS admin) |
-| `iam-policies.tf` | managed policies and their attachments (runner: exclusive; EKS admin: per user/role) |
+| `iam-policies.tf` | managed policies and their attachments (all exclusive) |
 | `github.tf` | the GitHub environment, its `main`-only rule, its variables and secret, and the role ARN outputs |
 | `.terraform.lock.hcl` | locked provider version and hashes |
 
 `iam-policies.tf` uses `aws_iam_policy_attachment` on purpose for the runner's
 policies. It's exclusive, so it owns the full list of who has each policy.
 Don't attach these policies to anything else outside this file. The two EKS
-admin policies use `aws_iam_user_policy_attachment` /
-`aws_iam_role_policy_attachment`, which only manage their own pair.
+admin policies (`...-assume` on the user, `...-describe` on the role) use it
+too, for the same reason.
 
 ## Using the role from a workflow
 
