@@ -11,8 +11,9 @@ privileges or that an EKS deployment has been tested.
 | --- | --- | --- |
 | Role trust | One named IAM user in the current account can assume the runner role | No MFA condition is enforced here; access to that user still matters |
 | GitHub Actions trust | OIDC tokens must have audience `sts.amazonaws.com` and exactly the immutable subject `repo:<owner>@<owner id>/<repo>@<repo id>:environment:vllm-eks-serving-stack-cluster`. The numeric ids are looked up through the GitHub provider, so a deleted and re-created repo or account with the same name cannot match. Bootstrap creates that environment and limits it to the `main` branch | Anyone who can push to `main` or change a workflow on `main` can still assume the role. There is no required reviewer by default. A repo admin can change the environment's branch rule in GitHub, outside Terraform, until the next apply. Turning off immutable subjects or customizing the OIDC subject template would stop the subject matching. The lookup assumes the owner is a user account, not an organization |
-| Values passed to CI | Bootstrap writes the role ARN, state bucket, state key and admin CIDR as environment variables, and the account ID as an environment secret | Secrets are masked in logs, but Terraform stores the plain value in bootstrap state. Variables are readable by anyone who can run a workflow in that environment |
+| Values passed to CI | Bootstrap writes the runner role ARN, EKS admin role ARN, region, state bucket, state key and admin CIDR as environment variables, and the account ID as an environment secret | Secrets are masked in logs, but Terraform stores the plain value in bootstrap state. Variables are readable by anyone who can run a workflow in that environment |
 | GitHub token for bootstrap | Bootstrap needs a GitHub token to manage the environment and its variable. The script uses `GITHUB_TOKEN` or the `gh` login token | The `gh` login token has broad `repo` scope. Prefer a fine-grained token limited to this repo with Administration and Variables access |
+| EKS admin (human) | A dedicated IAM user may only assume one admin role; the role trusts only that user with `aws:MultiFactorAuthPresent`, and its IAM permissions are `eks:DescribeCluster` on the project cluster. Kubernetes rights come from an EKS access entry in the cluster stack. Keys and MFA are created by hand, outside Terraform state | The user's access keys are long-lived; whoever holds them plus the MFA device is cluster admin once the access entry exists. The names use the project prefix, so they sit inside the runner's IAM scope (see below) |
 | Sessions | Runner role maximum session duration is one hour | This does not revoke sessions already issued |
 | Terraform state | Object read/write names the cluster state and lock files only. `s3:ListBucket` covers the whole state bucket with no prefix condition, because S3 returns 403 instead of 404 for a missing state file without it, and a HEAD request carries no `s3:prefix` | The role can list object names (not contents) of every project in the shared state bucket. A dedicated per-project state bucket would remove this. The bucket's encryption, public-access settings and versioning are managed outside this module |
 | State deletion | DeleteObject is allowed on the lock file only | State read/write access is still sensitive |
@@ -62,6 +63,25 @@ project value and then satisfy the resource-tag condition for key management.
 Review the key policies and separate key creation from ongoing management before
 using this in an account containing unrelated customer-managed keys. Do not rely
 on the Project tag alone as a boundary. See [AWS's KMS tagging guidance](https://docs.aws.amazon.com/kms/latest/developerguide/tag-authorization.html).
+
+### Medium: the runner can change the human admin role
+
+The EKS admin role (`vllm-eks-serving-stack-eks-cluster-admin-role`) and its
+policies start with the project prefix, so they match the runner's
+`OwnRoles`, `AttachOnlyEksPolicies`, `OwnPolicies` and `PassOwnRolesToEks`
+statements. A CI job could delete the role, attach an allowed AWS-managed EKS
+policy or a project-prefixed custom policy to it, or pass it to EKS/EC2. It
+cannot change the role's trust policy (no `iam:UpdateAssumeRolePolicy`) or act
+as the role. The runner role itself matches the same prefix, which is part of
+the escalation risk above. Moving human/bootstrap-owned names outside the
+runner's prefix, or a permissions boundary, would close this.
+
+### Low: policy attached directly to an IAM user (AWS-0143)
+
+Trivy reports `AWS-0143` because the admin user's assume-role policy is
+attached to the user, not through a group. Accepted, not suppressed: there is
+one user and one permission, and a group would add a resource without
+narrowing access. Revisit if a second human admin is added.
 
 ### Medium: scoped PassRole remains a powerful permission
 

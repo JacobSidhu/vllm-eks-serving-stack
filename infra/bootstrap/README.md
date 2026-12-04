@@ -9,6 +9,9 @@ else runs as:
   EKS roles, KMS, logs, ECR), each attached only to that role
 - a GitHub **`vllm-eks-serving-stack-cluster` environment** in my repo that only runs on `main`,
   holding everything the CD workflow needs (see [What goes into GitHub](#what-goes-into-github))
+- an **EKS admin user and role** (`vllm-eks-serving-stack-eks-cluster-admin`,
+  `...-admin-role`) for human `kubectl` access, see
+  [EKS admin access](#eks-admin-access)
 
 Two things can assume the role:
 
@@ -19,8 +22,9 @@ Two things can assume the role:
   (`repo:<owner>@<owner id>/<repo>@<repo id>:environment:...`), so bootstrap
   looks the ids up through the GitHub provider
 
-It doesn't create the state bucket, my IAM user, GitHub's OIDC provider, or any
-VPC/EKS resources. Those either already exist or belong to the cluster stack.
+It doesn't create the state bucket, my IAM user, GitHub's OIDC provider, any
+access keys, or any VPC/EKS resources (including the EKS access entry for the
+admin role). Those either already exist or belong to the cluster stack.
 
 This isn't a finished or production-tested setup. Read [SECURITY.md](../../SECURITY.md)
 before applying it. The IAM escalation and KMS tagging risks listed there are
@@ -103,17 +107,19 @@ Look through the IAM changes in every plan before applying.
 | --- | --- |
 | `bootstrap.sh` | local wrapper: login check, credentials, init, plan/apply/destroy |
 | `terraform.tf` | Terraform/provider versions, S3 backend, region, allowed account |
-| `locals.tf` | project name, region/account, runner role settings |
+| `locals.tf` | project name, region/account, runner role and EKS admin settings |
 | `varriabes.tf` | inputs (filename typo kept from the original setup) |
-| `iam-roles.tf` | GitHub OIDC provider lookup and the runner role |
-| `iam-policy-document.tf` | trust policy and all the permission documents |
-| `iam-policies.tf` | managed policies and their attachments |
-| `github.tf` | the GitHub environment, its `main`-only rule, its variables and secret, and the role ARN output |
+| `iam-roles.tf` | GitHub OIDC provider lookup, the runner role, the EKS admin user and role |
+| `iam-policy-document.tf` | trust policies and all the permission documents (runner, then EKS admin) |
+| `iam-policies.tf` | managed policies and their attachments (runner: exclusive; EKS admin: per user/role) |
+| `github.tf` | the GitHub environment, its `main`-only rule, its variables and secret, and the role ARN outputs |
 | `.terraform.lock.hcl` | locked provider version and hashes |
 
-`iam-policies.tf` uses `aws_iam_policy_attachment` on purpose. It's exclusive,
-so it owns the full list of who has each policy. Don't attach these policies to
-anything else outside this file.
+`iam-policies.tf` uses `aws_iam_policy_attachment` on purpose for the runner's
+policies. It's exclusive, so it owns the full list of who has each policy.
+Don't attach these policies to anything else outside this file. The two EKS
+admin policies use `aws_iam_user_policy_attachment` /
+`aws_iam_role_policy_attachment`, which only manage their own pair.
 
 ## Using the role from a workflow
 
@@ -128,7 +134,13 @@ copied in by hand:
 | `TF_STATE_BUCKET` | variable | `bucket_name` |
 | `TF_STATE_KEY` | variable | the cluster state path from `locals.tf` |
 | `ADMIN_CIDR` | variable | `admin_cidr` |
+| `EKS_ADMIN_ROLE_ARN` | variable | the EKS admin role, for the cluster stack's access entry |
+| `AWS_REGION` | variable | `eu-west-2` |
 | `AWS_ACCOUNT_ID` | secret | `account_id` |
+
+`cd.yml` doesn't read `EKS_ADMIN_ROLE_ARN` or `AWS_REGION` yet. The cluster
+stack needs a variable for the admin role ARN (e.g. `TF_VAR_eks_admin_role_arn`)
+before the access entry can use it.
 
 The secret is masked in GitHub logs, but Terraform still keeps its value in the
 bootstrap state file. The state bucket has to stay private.
@@ -154,6 +166,47 @@ jobs:
 Because the environment only allows `main`, PRs can't use the role. To add an
 approval before every run, add yourself as a required reviewer on the
 environment in GitHub's settings.
+
+## EKS admin access
+
+How I get `kubectl` access to the cluster, separate from the CI runner:
+
+```text
+eks-cluster-admin user --(sts:AssumeRole + MFA)--> eks-cluster-admin-role
+    --(EKS access entry, cluster stack)--> cluster-admin in Kubernetes
+```
+
+| Piece | Name | Can do |
+| --- | --- | --- |
+| user | `vllm-eks-serving-stack-eks-cluster-admin` | only `sts:AssumeRole` on the admin role (`...-eks-cluster-admin-assume` policy) |
+| role | `vllm-eks-serving-stack-eks-cluster-admin-role` | only `eks:DescribeCluster` on `cluster/vllm-eks-serving-stack` (`...-admin-role-describe` policy), 1-hour sessions |
+| trust | on the role | only that user, only when `aws:MultiFactorAuthPresent` is true |
+
+What the role can do *inside* Kubernetes is decided by the EKS access entry
+and access policy in the cluster stack (e.g. `AmazonEKSClusterAdminPolicy`),
+not by IAM. Until that entry exists the role can describe the cluster but
+`kubectl` gets `Unauthorized`.
+
+Bootstrap does **not** make access keys or an MFA device, so neither ends up in
+Terraform state. After apply, by hand:
+
+1. assign a virtual MFA device to the user (console, or
+   `aws iam create-virtual-mfa-device` + `enable-mfa-device`)
+2. `aws iam create-access-key --user-name vllm-eks-serving-stack-eks-cluster-admin`,
+   store it in a separate profile, never in the repo
+3. add a profile that assumes the role with MFA:
+
+   ```ini
+   [profile eks-admin]
+   source_profile = eks-admin-user
+   role_arn       = <eks_cluster_admin_role_arn output>
+   mfa_serial     = <the user's MFA device ARN>
+   region         = eu-west-2
+   ```
+
+4. `aws eks update-kubeconfig --name vllm-eks-serving-stack --profile eks-admin`
+
+Not verified yet: none of this has been applied or used against the cluster.
 
 ## What the cluster stack has to match
 
