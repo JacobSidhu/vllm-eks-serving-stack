@@ -377,7 +377,9 @@ plan should run.
 
 - **Date:** 2026-12-03
 - **Stack:** `infra/bootstrap`, `infra/cluster`
-- **Status:** fix written, **not verified yet**. Needs a bootstrap apply and a CD run.
+- **Status:** **verified** 2026-12-03: after a bootstrap apply, the CD run at
+  17:48 UTC created both public and both private subnets and the public route
+  table. `CreateNatGateway` was not exercised in that run.
 
 ### What happened
 
