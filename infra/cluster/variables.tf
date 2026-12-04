@@ -14,3 +14,8 @@ variable "admin_cidr" {
     error_message = "admin_cidr must be a single IPv4 address as /32, e.g. 203.0.113.7/32."
   }
 }
+
+variable "eks_cluster_admin_role_arn" {
+  description = "The ARN of the IAM role to use for EKS cluster administration."
+  type        = string
+}

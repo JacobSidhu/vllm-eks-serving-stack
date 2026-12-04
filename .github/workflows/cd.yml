@@ -37,6 +37,7 @@ jobs:
       TF_INPUT: "false"
       TF_VAR_account_id: ${{ secrets.AWS_ACCOUNT_ID }}
       TF_VAR_admin_cidr: ${{ vars.ADMIN_CIDR }}
+      TF_VAR_eks_cluster_admin_role_arn: ${{ vars.EKS_ADMIN_ROLE_ARN }}
     steps:
       - name: Check out source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

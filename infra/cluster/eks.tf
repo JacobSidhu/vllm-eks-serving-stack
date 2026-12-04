@@ -1,4 +1,5 @@
-// EKS control plane. no node groups yet.
+// EKS control plane, its log group, and admin access for the bootstrap admin
+// role. node group in node-group.tf, KMS key in kms.tf.
 //
 // cluster name has to be exactly local.name: the runner's EKS policy
 // (bootstrap) only matches cluster/vllm-eks-serving-stack and things under it.
@@ -46,8 +47,23 @@ resource "aws_eks_cluster" "this" {
     public_access_cidrs = [var.admin_cidr]
   }
 
-  // AWS-0039 (no KMS envelope encryption for Secrets) is still open: either
-  // add a KMS key (runner has the KMS policy for it) or accept. not decided
+  // envelope-encrypt Kubernetes Secrets with our own KMS key (kms.tf), fixes
+  // Trivy AWS-0039. can be added to a cluster later but never removed
+  encryption_config {
+    resources = ["secrets"]
+    provider {
+      key_arn = aws_kms_key.kms.arn
+    }
+  }
+
+  // access entries only (no aws-auth ConfigMap). the creator (the CI runner)
+  // does NOT get cluster-admin; only the admin role below does. both settings
+  // are effectively create-time: changing them later replaces the cluster or
+  // has to go step by step (CONFIG_MAP -> API_AND_CONFIG_MAP -> API)
+  access_config {
+    authentication_mode                         = "API"
+    bootstrap_cluster_creator_admin_permissions = false
+  }
 
   tags = {
     Name = local.name
@@ -60,4 +76,21 @@ resource "aws_eks_cluster" "this" {
     aws_iam_role_policy_attachment.cluster,
     aws_cloudwatch_log_group.cluster,
   ]
+}
+
+// the human admin role from bootstrap (EKS_ADMIN_ROLE_ARN -> TF_VAR). the
+// entry lets the role authenticate; the association gives it cluster-admin.
+// kubectl still only works from admin_cidr (public endpoint)
+resource "aws_eks_access_entry" "this" {
+  cluster_name  = aws_eks_cluster.this.name
+  principal_arn = var.eks_cluster_admin_role_arn
+  type          = "STANDARD"
+}
+
+resource "aws_eks_access_policy_association" "admin" {
+  cluster_name  = aws_eks_cluster.this.name
+  principal_arn = var.eks_cluster_admin_role_arn
+  policy_arn    = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy"
+  access_scope { type = "cluster" }
+  depends_on = [aws_eks_access_entry.this]
 }

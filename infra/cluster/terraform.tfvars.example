@@ -1,2 +1,4 @@
 account_id = "123456789012"
 admin_cidr = "203.0.113.10/32"
+# bootstrap output eks_cluster_admin_role_arn; in CI it comes from vars.EKS_ADMIN_ROLE_ARN
+eks_cluster_admin_role_arn = "arn:aws:iam::123456789012:role/vllm-eks-serving-stack-eks-cluster-admin-role"
