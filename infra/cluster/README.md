@@ -237,8 +237,9 @@ user with MFA, see [bootstrap EKS admin access](../bootstrap/README.md#eks-admin
 `aws_eks_node_group.this` in `node-group.tf`:
 
 - private subnets only, 2 nodes desired, min 2, max 4
-- no `instance_types` or `capacity_type`, so EKS defaults apply: `t3.medium`,
-  on-demand. No launch template, so the runner doesn't need
+- `instance_types = ["t3.large"]` (2 vCPU, 8 GiB) instead of the EKS default
+  `t3.medium` (4 GiB), for memory headroom for system pods and add-ons. No
+  `capacity_type`, so on-demand. No launch template, so the runner doesn't need
   `ec2:RunInstances` (EKS's service-linked role launches the instances)
 - `depends_on` the node role's policy attachments and the private route
   table associations: nodes that start without either fail to join
@@ -252,7 +253,7 @@ same reason as the cluster role. The CNI policy on the node role is the
 simple setup; moving it to an IRSA/Pod Identity role for `aws-node` is
 tighter.
 
-Cost while running: control plane, NAT gateway, 2 x `t3.medium`, logs.
+Cost while running: control plane, NAT gateway, 2 x `t3.large`, logs.
 
 ## Ports
 
