@@ -421,6 +421,7 @@ data "aws_iam_policy_document" "eks" {
       "eks:CreateCluster",
       "eks:DeleteCluster",
       "eks:DescribeCluster",
+      "eks:DescribeUpdate",       // check progress of config/version changes
       "eks:UpdateClusterConfig",  // e.g. changing which IPs can reach the API
       "eks:UpdateClusterVersion", // Kubernetes upgrades
       // node groups
@@ -504,6 +505,17 @@ data "aws_iam_policy_document" "eks_role" {
       "iam:ListInstanceProfilesForRole",
     ]
     resources = ["${local.iam_arn}:role/${local.project.name}*"]
+  }
+
+  // creating a managed node group looks up EKS's node group service-linked
+  // role. read-only, and only that one exact role: it sits outside the project
+  // prefix, so OwnRoles above doesn't cover it. creating it the first time is
+  // ServiceLinkedRoles below
+  statement {
+    sid       = "CheckNodegroupServiceLinkedRole"
+    effect    = "Allow"
+    actions   = ["iam:GetRole"]
+    resources = ["${local.iam_arn}:role/aws-service-role/eks-nodegroup.amazonaws.com/AWSServiceRoleForAmazonEKSNodegroup"]
   }
 
   // only these AWS policies + our own prefixed ones. AdministratorAccess isn't
