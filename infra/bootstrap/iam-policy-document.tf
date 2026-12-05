@@ -232,6 +232,27 @@ data "aws_iam_policy_document" "network" {
     }
   }
 
+  // DisassociateAddress is authorized against the elastic-ip AND the
+  // network-interface it's attached to (AWS service reference ec2.json,
+  // checked 2026-12-05). NetworkChangeOwned covers the Project-tagged EIP,
+  // but the NAT gateway's ENI is created by AWS without our tags, so the tag
+  // condition can never match it and destroy failed with 403. this allows the
+  // ENI side only, in this account/region. both sides must be allowed, so the
+  // runner can still only disassociate Project-tagged EIPs.
+  // not yet verified by a destroy run
+  statement {
+    sid       = "NetworkDisassociateEipFromEni"
+    effect    = "Allow"
+    actions   = ["ec2:DisassociateAddress"]
+    resources = ["${local.ec2_arn}:network-interface/*"]
+
+    condition {
+      test     = "StringEquals"
+      variable = "aws:RequestedRegion"
+      values   = [local.aws.region]
+    }
+  }
+
   // tagging only as part of a create call, not tagging random existing stuff.
   // CreateAction values are action names without the ec2: prefix
   statement {

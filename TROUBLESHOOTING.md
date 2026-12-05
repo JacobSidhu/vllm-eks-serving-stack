@@ -426,3 +426,56 @@ statement. The VPC gets its Project tag from the cluster stack's
 Then re-run the CD workflow. The subnets should be created. If a later 403
 names a different parent resource, check that action's rows in the
 authorization reference before widening anything.
+
+## CD destroy failed with 403 on ec2:DisassociateAddress
+
+- **Date:** 2026-12-05
+- **Stack:** `infra/bootstrap`, `infra/cluster`
+- **Status:** **untested workaround.** Not verified until a bootstrap apply
+  followed by a successful CD destroy.
+
+### What happened
+
+CD `destroy` removed everything down to the VPC, then failed on the NAT
+gateway's Elastic IP:
+
+```text
+Error: disassociating EC2 EIP (eipassoc-...): operation error EC2:
+DisassociateAddress, https response error StatusCode: 403 ...
+UnauthorizedOperation: ... assumed-role/vllm-eks-serving-stack-cluster-runner/
+GitHubActions is not authorized to perform: ec2:DisassociateAddress on
+resource: arn:aws:ec2:eu-west-2:<account>:*/* because no identity-based policy
+allows the ec2:DisassociateAddress action.
+```
+
+The Elastic IP is left in AWS and in state; an unattached EIP is billed
+until it is released.
+
+### Why it happened (most likely)
+
+`DisassociateAddress` is authorized against the `elastic-ip` and the
+`network-interface` it is attached to (AWS service reference `ec2.json`,
+checked 2026-12-05). The only statement allowing it was `NetworkChangeOwned`,
+which requires `aws:ResourceTag/Project`. The EIP carries that tag, but a NAT
+gateway's network interface is created and managed by AWS without our tags, so
+the network-interface side had no matching allow. The `*/*` in the message does
+not name which side failed, so this is inferred from the policy, not shown by
+AWS.
+
+### What I changed
+
+Added `NetworkDisassociateEipFromEni` to the `network` policy document:
+`ec2:DisassociateAddress` on `network-interface/*` in this account and region.
+The EIP side still requires the Project tag, so only Project-tagged EIPs can be
+detached. SECURITY.md records the wider network-interface scope.
+
+### How to check
+
+```bash
+./infra/bootstrap/bootstrap.sh apply
+```
+
+Then re-run CD with `destroy`. The EIP should be disassociated and released.
+If it still fails, decode the authorization message (with credentials allowed
+to call `sts:DecodeAuthorizationMessage`, outside CI) to see which resource was
+denied before widening anything else.
