@@ -52,3 +52,21 @@ official releases and verify the published checksums before running them.
 The workflow uses read-only GitHub permissions, pinned action commits, verified
 scanner downloads and the committed Terraform provider lock file. AWS deployment
 is a separate, manual step.
+
+## Failure drills
+
+The manifests in [manual-manifests/vllm](manual-manifests/vllm) were written by
+hand, before moving to the vLLM production-stack Helm chart. The drills below
+were run against them: a Deployment with 2 replicas, required pod anti-affinity
+across nodes, and a PodDisruptionBudget.
+
+[![Watch the failure drills](https://img.youtube.com/vi/Y_nYAxfHuXs/hqdefault.jpg)](https://youtu.be/Y_nYAxfHuXs)
+
+| # | Drill | Result |
+| - | ----- | ------ |
+| 1 | Delete a pod | The replacement was running after 10s and ready after about 7 min. |
+| 2 | Drain a node (blocked) | `minAvailable: 2` with 2 replicas allowed no evictions. |
+| 3 | Drain a node (success) | With `minAvailable: 1` the pod was evicted. Its replacement stayed Pending, because the node was cordoned and anti-affinity ruled out the other one. |
+| 4 | Uncordon the node | The Pending pod was scheduled and running within seconds. |
+
+**Not tested yet:** live requests during a drain, and a sudden node failure.
