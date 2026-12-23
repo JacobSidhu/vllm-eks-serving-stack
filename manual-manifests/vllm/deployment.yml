@@ -1,0 +1,60 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vllm-deployment
+  namespace: vllm
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: vllm
+  template:
+    metadata:
+      labels:
+        app: vllm
+    spec:
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app: vllm
+              topologyKey: "kubernetes.io/hostname"
+      containers:
+        - name: vllm
+          image: vllm/vllm-openai-cpu:latest
+          args: ["--model", "Qwen/Qwen2.5-0.5B-Instruct", "--max-model-len", "4096", "--kv-cache-memory-bytes", "536870912"]
+          ports:
+            - containerPort: 8000
+          startupProbe:              # gives the model time to load
+            httpGet:
+              path: /health
+              port: 8000
+            periodSeconds: 10        # check every 10s
+            failureThreshold: 60     # allow up to 60 x 10s = 10 minutes to start
+          readinessProbe:            # controls whether traffic is sent
+            httpGet:
+              path: /health
+              port: 8000
+            periodSeconds: 10
+            failureThreshold: 3      # 3 fails in a row = not ready
+          livenessProbe:             # controls restarts
+            httpGet:
+              path: /health
+              port: 8000
+            periodSeconds: 20
+            failureThreshold: 3      # 3 fails in a row = restart container
+          volumeMounts:
+            - name: dshm
+              mountPath: /dev/shm
+          resources:
+            requests:
+              cpu: "1"
+              memory: 4Gi
+            limits:
+              memory: 6Gi
+      volumes:
+        - name: dshm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Gi
